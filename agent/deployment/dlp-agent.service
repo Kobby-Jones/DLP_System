@@ -1,0 +1,23 @@
+# systemd unit for Linux workstations.
+#   sudo cp dlp-agent.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now dlp-agent
+[Unit]
+Description=DLP Endpoint Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/opt/dlp-agent/dlp-agent
+WorkingDirectory=/opt/dlp-agent
+Environment=DLP_CONFIG=/etc/dlp-agent/agent.ini
+Restart=always
+RestartSec=10
+# Least privilege: the agent only needs to read watched folders and reach the API.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/log/DLPAgent
+
+[Install]
+WantedBy=multi-user.target

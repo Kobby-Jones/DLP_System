@@ -1,0 +1,9 @@
+# Phases 4-5 — dataset generation + document classification
+Faker==33.1.0
+pandas==2.2.3
+numpy==2.2.0
+scikit-learn==1.6.0
+matplotlib==3.10.0
+joblib==1.4.2
+pytest==8.3.4
+# (spaCy is added in the document-scanner phase for NER)

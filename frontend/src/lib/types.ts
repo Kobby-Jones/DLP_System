@@ -1,0 +1,179 @@
+export interface Role {
+  id: number;
+  name: string;
+  description?: string | null;
+}
+
+export interface User {
+  id: number;
+  email: string;
+  full_name: string;
+  is_active: boolean;
+  is_superuser: boolean;
+  role: Role;
+  last_login_at?: string | null;
+  created_at: string;
+}
+
+export interface TokenPair {
+  access_token: string;
+  refresh_token: string;
+  token_type: string;
+}
+
+export interface Page<T> {
+  items: T[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface CreateUserInput {
+  email: string;
+  full_name: string;
+  password: string;
+  role_id: number;
+  is_active?: boolean;
+  is_superuser?: boolean;
+}
+
+export interface Alert {
+  id: number;
+  decision_id: number | null;
+  incident_id: number | null;
+  severity: string;
+  title: string;
+  message: string | null;
+  status: string;
+  assigned_to: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Incident {
+  id: number;
+  title: string;
+  description: string | null;
+  severity: string;
+  status: string;
+  opened_by: number | null;
+  assigned_to: number | null;
+  created_at: string;
+  closed_at: string | null;
+}
+
+export interface Policy {
+  id: number;
+  name: string;
+  description: string | null;
+  priority: number;
+  is_active: boolean;
+  conditions: Record<string, string[] | undefined>;
+  response: string;
+  created_at: string;
+}
+
+export interface AuditLog {
+  id: number;
+  actor_user_id: number | null;
+  actor_type: string;
+  action: string;
+  entity_type: string | null;
+  entity_id: number | null;
+  metadata: Record<string, unknown> | null;
+  created_at: string;
+}
+
+export interface DashboardStats {
+  events_total: number;
+  decisions_total: number;
+  decisions_by_response: Record<string, number>;
+  risk_by_level: Record<string, number>;
+  alerts_total: number;
+  alerts_open: number;
+  alerts_by_severity: Record<string, number>;
+  incidents_total: number;
+  incidents_open: number;
+  files_scanned: number;
+  classification_by_sensitivity: Record<string, number>;
+  devices_enrolled: number;
+  users_total: number;
+}
+
+export interface ReportSummary {
+  range_days: number;
+  events_per_day: { date: string; count: number }[];
+  decisions_by_response: Record<string, number>;
+  alerts_by_severity: Record<string, number>;
+  risk_by_level: Record<string, number>;
+  classification_by_class: Record<string, number>;
+}
+
+export interface LiveEvent {
+  id: number;
+  user_id: number | null;
+  device_id: number | null;
+  action: string;
+  channel: string | null;
+  sensitivity_score: number | null;
+  occurred_at: string | null;
+  response: string | null;
+  risk_level: string | null;
+}
+
+// ---- Phase 17: model performance + settings ----
+
+export interface MLModel {
+  id: number;
+  name: string;
+  model_type: string;
+  algorithm: string;
+  version: string;
+  is_active: boolean;
+  metrics: Record<string, unknown> | null;
+  trained_at: string | null;
+  created_at: string;
+}
+
+export type SettingValue = string | number | boolean;
+
+export interface Setting {
+  key: string;
+  value: SettingValue;
+  default: SettingValue;
+  is_default: boolean;
+  category: string;
+  description: string;
+  value_type: "string" | "integer" | "boolean";
+  updated_at: string | null;
+}
+
+// ---- Phase 18: authorizations ----
+
+export interface Authorization {
+  id: number;
+  user_id: number;
+  user_email: string | null;
+  device_id: number | null;
+  action: string | null;
+  channel: string | null;
+  granted_by: number;
+  granted_by_email: string | null;
+  reason: string;
+  starts_at: string;
+  expires_at: string;
+  revoked_at: string | null;
+  revoked_by: number | null;
+  status: "active" | "scheduled" | "expired" | "revoked";
+  created_at: string;
+}
+
+export interface AuthorizationCreateInput {
+  user_email: string;
+  reason: string;
+  expires_at: string;
+  starts_at?: string | null;
+  action?: string | null;
+  channel?: string | null;
+  device_id?: number | null;
+}

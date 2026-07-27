@@ -1,0 +1,66 @@
+# Production stack: PostgreSQL + FastAPI backend + Nginx (serves frontend, proxies API).
+# Everything is reachable through Nginx on port 80. Only the frontend publishes a host port.
+#
+#   cp .env.example .env   # set real secrets
+#   # train models first so inference works:
+#   #   (cd ml && python -m classification.train --seed 42 && python -m behaviour.train --seed 42)
+#   docker compose -f docker-compose.prod.yml up --build -d
+#   # open http://<host>/   (API docs at http://<host>/docs)
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: dlp_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-dlp}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me}
+      POSTGRES_DB: ${POSTGRES_DB:-dlp}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-dlp} -d ${POSTGRES_DB:-dlp}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build: ./backend
+    container_name: dlp_backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-dlp}:${POSTGRES_PASSWORD:-change_me}@postgres:5432/${POSTGRES_DB:-dlp}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?set JWT_SECRET_KEY in .env}
+      ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-30}
+      REFRESH_TOKEN_EXPIRE_DAYS: ${REFRESH_TOKEN_EXPIRE_DAYS:-7}
+      ENVIRONMENT: production
+      # Same-origin behind Nginx, so no CORS origins are needed by default.
+      # Set only if you serve the UI from a different host/port.
+      BACKEND_CORS_ORIGINS: ${BACKEND_CORS_ORIGINS:-}
+      FIRST_ADMIN_EMAIL: ${FIRST_ADMIN_EMAIL:-admin@dlpsystem.com}
+      FIRST_ADMIN_PASSWORD: ${FIRST_ADMIN_PASSWORD:?set FIRST_ADMIN_PASSWORD in .env}
+      FIRST_ADMIN_NAME: ${FIRST_ADMIN_NAME:-System Administrator}
+      AGENT_ENROLLMENT_SECRET: ${AGENT_ENROLLMENT_SECRET:?set AGENT_ENROLLMENT_SECRET in .env}
+      ML_PACKAGE_DIR: /ml
+      ML_ARTIFACTS_DIR: /ml/artifacts
+    volumes:
+      - ./ml:/ml:ro          # trained models (train on host first)
+    expose:
+      - "8000"               # internal only; reached via Nginx
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    container_name: dlp_frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "${HTTP_PORT:-80}:80"
+
+volumes:
+  postgres_data:

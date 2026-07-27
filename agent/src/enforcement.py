@@ -1,0 +1,278 @@
+"""Enforcement layer: act on the backend's policy decisions on the workstation.
+
+The backend is authoritative — policies live on the server, and every ingested
+event comes back with a decision (allow / log / warn / alert / block). This
+module turns those decisions into local action:
+
+- warn  -> desktop notification telling the user the activity was flagged
+- alert -> desktop notification that the activity was reported to a supervisor
+- block -> the offending file(s) are moved into quarantine (see quarantine.py)
+           and the user is told what happened and who to contact
+- clipboard block -> the clipboard is cleared (only possible when the optional
+           pyperclip dependency is present, i.e. the tray build)
+
+Honest scope note (documented, not hidden): a userspace agent without a kernel
+filesystem-filter driver cannot veto an operation *before* it happens. What it
+can do — and what this implements — is containment within one poll cycle:
+the copied/synced file is removed from the destination folder and locked away
+in quarantine, which is the standard behaviour of agent-based DLP products in
+their non-driver mode. For cloud-sync folders this genuinely prevents the
+upload of anything the sync client had not yet pushed, and for shared/monitored
+folders it removes the exposed copy.
+
+Design rules, matching the rest of the agent:
+- stdlib-first; optional deps degrade gracefully
+- enforcement must NEVER crash the agent loop — every action is best-effort
+  and every failure is logged, not raised
+- notifications are fired non-blocking (Popen), never waited on
+"""
+from __future__ import annotations
+
+import logging
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass
+
+from src.event import Event
+from src.quarantine import QuarantineStore
+
+logger = logging.getLogger("agent.enforcement")
+
+APP_TITLE = "DLP Agent"
+
+# Decision responses that produce a desktop notification.
+_NOTIFY_RESPONSES = {"warn", "alert", "block"}
+
+
+# ------------------------------------------------------------- notifications --
+class Notifier:
+    """Fire-and-forget desktop notifications, per platform, stdlib only.
+
+    Windows : PowerShell toast via the WinRT ToastNotificationManager (works on
+              Windows 10/11 with no extra packages); falls back to `msg` if
+              PowerShell is unavailable.
+    macOS   : `osascript -e 'display notification ...'`
+    Linux   : `notify-send` (libnotify), present on all mainstream desktops.
+
+    If no mechanism exists (headless CI, containers), the notification is
+    logged and dropped — never an error.
+    """
+
+    def __init__(self, enabled: bool = True):
+        self.enabled = enabled
+
+    def notify(self, title: str, message: str) -> bool:
+        """Returns True if a notification command was launched."""
+        if not self.enabled:
+            return False
+        try:
+            cmd = self._command(title, message)
+        except Exception:  # pragma: no cover - defensive
+            logger.exception("Failed to build notification command")
+            return False
+        if cmd is None:
+            logger.info("No desktop notification mechanism available; message was: %s — %s",
+                        title, message)
+            return False
+        try:
+            subprocess.Popen(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL,
+            )
+            return True
+        except OSError as exc:
+            logger.warning("Desktop notification failed: %s", exc)
+            return False
+
+    # The command is built (and unit-tested) separately from being launched.
+    def _command(self, title: str, message: str) -> list[str] | None:
+        if sys.platform.startswith("win"):
+            return self._windows_command(title, message)
+        if sys.platform == "darwin":
+            if shutil.which("osascript"):
+                script = (
+                    f'display notification "{_esc_applescript(message)}" '
+                    f'with title "{_esc_applescript(title)}"'
+                )
+                return ["osascript", "-e", script]
+            return None
+        if shutil.which("notify-send"):
+            return ["notify-send", "--urgency=critical", "--app-name", APP_TITLE,
+                    title, message]
+        return None
+
+    @staticmethod
+    def _windows_command(title: str, message: str) -> list[str] | None:
+        powershell = shutil.which("powershell") or shutil.which("pwsh")
+        if powershell:
+            # WinRT toast: no dependencies, works for the interactive user.
+            script = _WINDOWS_TOAST_TEMPLATE.format(
+                title=_esc_xml(title), message=_esc_xml(message)
+            )
+            return [powershell, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
+                    "-Command", script]
+        msg_exe = shutil.which("msg")
+        if msg_exe:  # pragma: no cover - only reachable on Windows without PowerShell
+            return [msg_exe, "*", "/TIME:15", f"{title}: {message}"]
+        return None  # pragma: no cover
+
+
+_WINDOWS_TOAST_TEMPLATE = (
+    "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, "
+    "ContentType = WindowsRuntime] | Out-Null; "
+    "$xml = New-Object Windows.Data.Xml.Dom.XmlDocument; "
+    "$xml.LoadXml('<toast><visual><binding template=\"ToastGeneric\">"
+    "<text>{title}</text><text>{message}</text></binding></visual></toast>'); "
+    "$toast = New-Object Windows.UI.Notifications.ToastNotification($xml); "
+    "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier("
+    "'DLP Agent').Show($toast)"
+)
+
+
+def _esc_xml(text: str) -> str:
+    return (text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            .replace('"', "&quot;").replace("'", "&#39;"))
+
+
+def _esc_applescript(text: str) -> str:
+    return text.replace("\\", "\\\\").replace('"', '\\"')
+
+
+# --------------------------------------------------------------- enforcement --
+@dataclass
+class EnforcementResult:
+    notified: int = 0
+    quarantined: int = 0
+    clipboard_cleared: int = 0
+
+
+class Enforcer:
+    """Pairs the backend's decisions with the events the agent sent, and acts."""
+
+    def __init__(
+        self,
+        enforcement_enabled: bool = True,
+        notifications_enabled: bool = True,
+        quarantine_dir: str | None = None,
+        notifier: Notifier | None = None,
+        store: QuarantineStore | None = None,
+    ):
+        self.enforcement_enabled = enforcement_enabled
+        self.notifier = notifier or Notifier(enabled=notifications_enabled)
+        self._store = store
+        self._quarantine_dir = quarantine_dir
+
+    @property
+    def store(self) -> QuarantineStore:
+        # Created lazily so importing/constructing the Enforcer never touches
+        # the filesystem (e.g. in tests or when enforcement is disabled).
+        if self._store is None:
+            self._store = QuarantineStore(self._quarantine_dir)
+        return self._store
+
+    def apply(self, events: list[Event], decisions: list[dict]) -> EnforcementResult:
+        """Act on a batch's decisions. Never raises."""
+        result = EnforcementResult()
+        for decision in decisions:
+            try:
+                event = self._match(events, decision)
+                if event is None:
+                    continue
+                self._apply_one(event, decision, result)
+            except Exception:  # noqa: BLE001 - enforcement must never kill the loop
+                logger.exception("Enforcement failed for decision %s", decision)
+        return result
+
+    @staticmethod
+    def _match(events: list[Event], decision: dict) -> Event | None:
+        """Pair a decision with its event by batch index, cross-checked on action."""
+        index = decision.get("index")
+        if not isinstance(index, int) or not (0 <= index < len(events)):
+            logger.warning("Decision with unmatchable index ignored: %s", decision)
+            return None
+        event = events[index]
+        expected = decision.get("action")
+        if expected is not None and expected != event.action:
+            logger.warning(
+                "Decision/event mismatch at index %s (%s != %s); ignoring",
+                index, expected, event.action,
+            )
+            return None
+        return event
+
+    def _apply_one(self, event: Event, decision: dict, result: EnforcementResult) -> None:
+        response = str(decision.get("response", "")).lower()
+        if response not in _NOTIFY_RESPONSES:
+            return  # allow / log: nothing happens on the workstation
+
+        reason = decision.get("reason") or "Data-loss prevention policy"
+        subject = event.file_name or event.action.replace("_", " ")
+
+        if response == "block" and self.enforcement_enabled:
+            quarantined, clipboard_cleared = self._block(event, reason)
+            result.quarantined += quarantined
+            result.clipboard_cleared += clipboard_cleared
+            if quarantined:
+                message = (
+                    f"'{subject}' was blocked and moved to quarantine. "
+                    f"Reason: {reason}. Contact your supervisor to release it."
+                )
+            elif clipboard_cleared:
+                message = f"Clipboard content was blocked and cleared. Reason: {reason}."
+            else:
+                message = (
+                    f"'{subject}' was blocked by policy and reported. Reason: {reason}."
+                )
+            if self.notifier.notify(f"{APP_TITLE} — Blocked", message):
+                result.notified += 1
+            return
+
+        if response == "alert":
+            message = (
+                f"'{subject}' was flagged as high-risk and reported to your "
+                f"supervisor. Reason: {reason}."
+            )
+            title = f"{APP_TITLE} — Security alert"
+        elif response == "block":  # block with enforcement disabled -> notify only
+            message = f"'{subject}' violates policy and was reported. Reason: {reason}."
+            title = f"{APP_TITLE} — Policy violation"
+        else:  # warn
+            message = (
+                f"'{subject}' was flagged by the data-loss prevention policy. "
+                f"Reason: {reason}."
+            )
+            title = f"{APP_TITLE} — Warning"
+        if self.notifier.notify(title, message):
+            result.notified += 1
+
+    # -------------------------------------------------------------- actions --
+    def _block(self, event: Event, reason: str) -> tuple[int, int]:
+        """Contain a blocked event. Returns (files_quarantined, clipboards_cleared)."""
+        if event.action == "clipboard":
+            return 0, self._clear_clipboard()
+        count = 0
+        for path in event.paths:
+            if self.store.quarantine(path, reason=reason) is not None:
+                count += 1
+        if not event.paths and event.action in {"file_copy", "cloud_upload", "file_access"}:
+            logger.warning(
+                "BLOCK decision for %s but no local path was recorded; nothing to quarantine",
+                event.file_name or event.action,
+            )
+        return count, 0
+
+    @staticmethod
+    def _clear_clipboard() -> int:
+        """Best-effort clipboard wipe (pyperclip, tray build only)."""
+        try:
+            import pyperclip  # type: ignore
+
+            pyperclip.copy("")
+            logger.warning("BLOCKED clipboard content: clipboard cleared")
+            return 1
+        except Exception:  # noqa: BLE001 - optional dependency / headless session
+            logger.info("Clipboard clear unavailable (pyperclip missing or no display)")
+            return 0

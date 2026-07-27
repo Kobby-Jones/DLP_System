@@ -1,0 +1,69 @@
+# ── Python ────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+*.egg-info/
+.eggs/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+
+# ── Node / frontend ───────────────────────────────────────
+node_modules/
+dist/
+dist-ssr/
+.vite/
+*.local
+npm-debug.log*
+yarn-error.log*
+
+# ── Env & secrets ─────────────────────────────────────────
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+# Deployed agent config holds the enrollment secret; only the template is tracked
+agent.ini
+!agent/packaging/agent.ini.template
+
+# ── ML artifacts & datasets (regenerated with --seed 42) ──
+ml/artifacts/
+*.joblib
+
+# ── Databases (dev/test SQLite; prod is Postgres) ─────────
+*.db
+*.sqlite
+*.sqlite3
+
+# ── Agent runtime output ──────────────────────────────────
+# PyInstaller build products (packaging/*.spec IS tracked)
+agent/build/
+agent/dist/
+agent/packaging/build/
+agent/packaging/dist/
+# Local enforcement state — never commit quarantined client data
+quarantine/
+manifest.jsonl
+agent.log
+agent.log.*
+
+# ── Backups (scripts/backup_db.sh output) ─────────────────
+backups/
+*.sql.gz
+*.dump
+
+# ── OS / editor ───────────────────────────────────────────
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.log

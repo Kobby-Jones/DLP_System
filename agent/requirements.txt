@@ -1,0 +1,18 @@
+# Endpoint agent
+requests==2.32.3
+# Optional collectors (agent runs without them, with those collectors disabled):
+#   psutil     -> USB-insertion detection
+#   pyperclip  -> clipboard monitoring
+psutil==6.1.0
+pyperclip==1.9.0
+pytest==8.3.4
+
+# Deployment (Phase 8.5) — install on the build/target machine as needed:
+#   pywin32   -> Windows Service support
+#   pystray + pillow -> system-tray application
+#   pyinstaller -> building the .exe
+# Left commented so the core agent stays dependency-light and CI stays portable.
+# pywin32==308; sys_platform == "win32"
+# pystray==0.19.5
+# pillow==11.0.0
+# pyinstaller==6.11.1

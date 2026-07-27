@@ -1,0 +1,134 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { listUsers, createUser, deleteUser } from "@/api/users";
+import { listRoles } from "@/api/roles";
+import type { CreateUserInput } from "@/lib/types";
+
+export function useUsers(limit = 50, offset = 0) {
+  return useQuery({
+    queryKey: ["users", limit, offset],
+    queryFn: () => listUsers(limit, offset),
+  });
+}
+
+export function useRoles() {
+  return useQuery({ queryKey: ["roles"], queryFn: listRoles });
+}
+
+export function useCreateUser() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: CreateUserInput) => createUser(input),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["users"] }),
+  });
+}
+
+export function useDeleteUser() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: number) => deleteUser(id),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["users"] }),
+  });
+}
+
+// ---- Phase 12: dashboard, reports, alerts, incidents, policies, audit ----
+import { getStats, getLiveEvents, getSummary } from "@/api/reports";
+import { listAlerts, updateAlert, listIncidents } from "@/api/alerts";
+import { listPolicies } from "@/api/policies";
+import { listAuditLogs } from "@/api/audit";
+
+export function useStats() {
+  return useQuery({ queryKey: ["stats"], queryFn: getStats });
+}
+export function useLiveEvents(limit = 15) {
+  return useQuery({ queryKey: ["live-events", limit], queryFn: () => getLiveEvents(limit), refetchInterval: 10000 });
+}
+export function useSummary(days = 7) {
+  return useQuery({ queryKey: ["summary", days], queryFn: () => getSummary(days) });
+}
+export function useAlerts(status?: string) {
+  return useQuery({ queryKey: ["alerts", status], queryFn: () => listAlerts(status) });
+}
+export function useUpdateAlert() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, body }: { id: number; body: { status?: string } }) => updateAlert(id, body),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["alerts"] });
+      qc.invalidateQueries({ queryKey: ["stats"] });
+    },
+  });
+}
+export function useIncidents() {
+  return useQuery({ queryKey: ["incidents"], queryFn: listIncidents });
+}
+export function usePolicies() {
+  return useQuery({ queryKey: ["policies"], queryFn: listPolicies });
+}
+export function useAuditLogs(action?: string) {
+  return useQuery({ queryKey: ["audit", action], queryFn: () => listAuditLogs(action) });
+}
+
+// ---- Phase 17: model performance + settings ----
+import { activateModel, listModels, syncModels } from "@/api/models";
+import { listSettings, resetSetting, updateSetting } from "@/api/settings";
+import type { SettingValue } from "@/lib/types";
+
+export function useModels() {
+  return useQuery({ queryKey: ["models"], queryFn: listModels });
+}
+export function useSyncModels() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: syncModels,
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["models"] }),
+  });
+}
+export function useActivateModel() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: number) => activateModel(id),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["models"] }),
+  });
+}
+export function useSettings() {
+  return useQuery({ queryKey: ["settings"], queryFn: listSettings });
+}
+export function useUpdateSetting() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ key, value }: { key: string; value: SettingValue }) => updateSetting(key, value),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["settings"] }),
+  });
+}
+export function useResetSetting() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (key: string) => resetSetting(key),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["settings"] }),
+  });
+}
+
+// ---- Phase 18: authorizations ----
+import { createAuthorization, listAuthorizations, revokeAuthorization } from "@/api/authorizations";
+import type { AuthorizationCreateInput } from "@/lib/types";
+
+export function useAuthorizations(status?: string) {
+  return useQuery({
+    queryKey: ["authorizations", status],
+    queryFn: () => listAuthorizations(status),
+  });
+}
+export function useCreateAuthorization() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: AuthorizationCreateInput) => createAuthorization(input),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["authorizations"] }),
+  });
+}
+export function useRevokeAuthorization() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: number) => revokeAuthorization(id),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["authorizations"] }),
+  });
+}

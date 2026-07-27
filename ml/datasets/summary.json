@@ -1,0 +1,24 @@
+{
+  "seed": 42,
+  "documents": {
+    "total": 1600,
+    "by_class": {
+      "payroll": 200,
+      "tax": 200,
+      "invoice": 200,
+      "financial_statement": 200,
+      "bank_statement": 200,
+      "client_records": 200,
+      "administrative": 200,
+      "unknown": 200
+    },
+    "sensitive": 1200,
+    "non_sensitive": 400
+  },
+  "behaviour_events": {
+    "total": 6000,
+    "anomalies": 278,
+    "normal": 5722,
+    "users": 25
+  }
+}

@@ -1,0 +1,57 @@
+; ---------------------------------------------------------------------------
+; DLP Endpoint Agent configuration
+;
+; Edit this file once per workstation, then run install-agent.bat as
+; Administrator. Keep it beside dlp-agent.exe.
+;
+; Environment variables (DLP_*) override anything set here.
+; ---------------------------------------------------------------------------
+
+[agent]
+; Address of the DLP server.
+;   Production stack (behind Nginx):  http://dlp-server
+;   Development stack:                http://localhost:8000
+backend_url = http://dlp-server
+
+; Must match AGENT_ENROLLMENT_SECRET in the server's .env file.
+enrollment_secret = change_me
+
+; The staff account this workstation belongs to. Must already exist on the
+; server (create it under Users in the dashboard first).
+user_email = staff.member@yourfirm.com
+
+; Optional: override the reported machine name (defaults to the real hostname).
+; hostname =
+
+[monitoring]
+; Folders to watch. Separate multiple folders with ; or ,
+monitored_folders = C:\Users\Public\Documents; C:\Accounts
+
+; Folders synced to cloud storage — writes here count as cloud uploads.
+cloud_folders = C:\Users\Public\OneDrive
+
+; Optional drop folders (see README: print/email OS limitations).
+; print_folder = C:\ProgramData\DLPAgent\print
+; email_folder = C:\ProgramData\DLPAgent\email
+
+; How often to check for activity, in seconds.
+poll_interval = 3
+
+; How often to report "still alive" to the server, in seconds.
+heartbeat_interval = 30
+
+[enforcement]
+; The server decides allow/log/warn/alert/block per activity; these control
+; what the agent does with those decisions on this workstation.
+
+; Quarantine files on BLOCK decisions (moved to the quarantine folder under
+; C:\ProgramData\DLPAgent\quarantine; an admin can release them with
+; `dlp-agent.exe quarantine restore <name>` or `python -m src.quarantine`).
+; Set to false for a monitor-only rollout phase.
+enforcement_enabled = true
+
+; Show desktop notifications to the user on warn / alert / block decisions.
+notifications_enabled = true
+
+; Optional: override the quarantine folder location.
+; quarantine_dir = D:\DLPQuarantine
