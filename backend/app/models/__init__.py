@@ -1,4 +1,5 @@
 """ORM models package. Importing this registers every model on Base.metadata."""
+from app.models.access_window import AccessWindow
 from app.models.alert import Alert, Incident
 from app.models.audit import AuditLog
 from app.models.authorization import Authorization
@@ -14,6 +15,7 @@ from app.models.user import RefreshToken, User
 __all__ = [
     "Alert",
     "Incident",
+    "AccessWindow",
     "AuditLog",
     "Authorization",
     "BehaviourEvent",

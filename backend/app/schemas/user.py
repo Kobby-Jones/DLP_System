@@ -39,3 +39,11 @@ class UserRead(BaseModel):
     role: RoleRead
     last_login_at: dt.datetime | None = None
     created_at: dt.datetime
+
+
+class UserRemovalResult(BaseModel):
+    """Outcome of DELETE /users/{id} — see the endpoint docstring."""
+
+    outcome: str                      # "deleted" | "deactivated"
+    detail: str
+    linked_records: dict[str, int] = {}

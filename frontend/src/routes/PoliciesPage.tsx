@@ -3,12 +3,17 @@ import { usePolicies } from "@/hooks/queries";
 import { evaluatePolicy } from "@/api/policies";
 import { Card } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
+import { useSetPolicyActive } from "@/hooks/queries";
+import { useAuth } from "@/context/AuthContext";
 import { Button } from "@/components/ui/Button";
 import { Spinner } from "@/components/ui/Spinner";
 import { toneFor } from "@/lib/badges";
 
 export function PoliciesPage() {
   const policies = usePolicies();
+  const setPolicyActive = useSetPolicyActive();
+  const { user: currentUser } = useAuth();
+  const canToggle = !!currentUser && (currentUser.is_superuser || currentUser.role.name === "admin");
   const [ctx, setCtx] = useState({ sensitivity: "sensitive", risk_level: "high_risk", role: "staff", action: "usb_insert", destination: "usb" });
   const [result, setResult] = useState<{ response: string; matched_policy_name: string | null } | null>(null);
 
@@ -57,7 +62,18 @@ export function PoliciesPage() {
                       {Object.entries(p.conditions).filter(([, v]) => v).map(([k, v]) => `${k}=${(v as string[]).join("|")}`).join(", ") || "any"}
                     </td>
                     <td className="px-5 py-3"><Badge tone={toneFor(p.response)}>{p.response}</Badge></td>
-                    <td className="px-5 py-3"><Badge tone={p.is_active ? "green" : "slate"}>{p.is_active ? "yes" : "no"}</Badge></td>
+                    <td className="px-5 py-3">
+                      <button
+                        role="switch"
+                        aria-checked={p.is_active}
+                        aria-label={`${p.is_active ? "Disable" : "Enable"} ${p.name}`}
+                        disabled={!canToggle || setPolicyActive.isPending}
+                        onClick={() => setPolicyActive.mutate({ id: p.id, is_active: !p.is_active })}
+                        className={`relative h-6 w-11 rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${p.is_active ? "bg-brand-600" : "bg-slate-300 dark:bg-slate-700"}`}
+                      >
+                        <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${p.is_active ? "left-[22px]" : "left-0.5"}`} />
+                      </button>
+                    </td>
                   </tr>
                 ))}
               </tbody>

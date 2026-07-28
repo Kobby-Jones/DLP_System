@@ -78,12 +78,30 @@ def evaluate_event(db: Session, event: BehaviourEvent) -> DecisionRow:
     # the reason states who authorized it and why. Never downgraded to ALLOW:
     # an authorized sensitive action must still leave a trail.
     from app.models.enums import ResponseAction
-    from app.services import authorization_service
+    from app.services import access_window_service, authorization_service
 
     final_response = outcome.response
     reason = outcome.reason
     authorization_id: int | None = None
-    if outcome.response in (ResponseAction.WARN, ResponseAction.ALERT, ResponseAction.BLOCK):
+
+    # Administrator-defined access windows are checked BEFORE authorizations.
+    # They are a direct statement of who may work with sensitive data and when,
+    # so they escalate the response immediately — no model inference involved.
+    # They only ever escalate: a window never downgrades a stricter policy.
+    window = access_window_service.evaluate(
+        db,
+        user_id=event.user_id,
+        is_sensitive=(sensitivity == SensitivityLabel.SENSITIVE.value),
+        occurred_at=event.occurred_at,
+    )
+    if window.outside and window.response is not None:
+        if access_window_service.SEVERITY[window.response] > access_window_service.SEVERITY[final_response]:
+            final_response = window.response
+            reason = f"{window.reason} — response raised to {window.response.value}"
+        else:
+            reason = f"{reason} ({window.reason})"
+
+    if final_response in (ResponseAction.WARN, ResponseAction.ALERT, ResponseAction.BLOCK):
         grant = authorization_service.find_active(
             db,
             user_id=event.user_id,

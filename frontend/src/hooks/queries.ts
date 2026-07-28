@@ -132,3 +132,68 @@ export function useRevokeAuthorization() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ["authorizations"] }),
   });
 }
+
+// ---- Phase 19: access windows + policy toggle + user reactivation ----
+import {
+  checkAccess, createAccessWindow, deleteAccessWindow, listAccessWindows, setAccessWindowActive,
+} from "@/api/accessWindows";
+import type { AccessWindowCreateInput } from "@/lib/types";
+
+export function useAccessWindows(userId?: number) {
+  return useQuery({
+    queryKey: ["access-windows", userId ?? "all"],
+    queryFn: () => listAccessWindows(userId),
+    refetchInterval: 60_000,   // keeps "inside/outside now" honest
+  });
+}
+export function useCreateAccessWindow() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: AccessWindowCreateInput) => createAccessWindow(input),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["access-windows"] }),
+  });
+}
+export function useSetAccessWindowActive() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, is_active }: { id: number; is_active: boolean }) =>
+      setAccessWindowActive(id, is_active),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["access-windows"] }),
+  });
+}
+export function useDeleteAccessWindow() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: number) => deleteAccessWindow(id),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["access-windows"] }),
+  });
+}
+export function useAccessCheck(userId?: number) {
+  return useQuery({
+    queryKey: ["access-check", userId],
+    queryFn: () => checkAccess(userId as number),
+    enabled: !!userId,
+    refetchInterval: 30_000,
+  });
+}
+
+import { updatePolicy } from "@/api/policies";
+
+export function useSetPolicyActive() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, is_active }: { id: number; is_active: boolean }) =>
+      updatePolicy(id, { is_active }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["policies"] }),
+  });
+}
+
+import { reactivateUser } from "@/api/users";
+
+export function useReactivateUser() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: number) => reactivateUser(id),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["users"] }),
+  });
+}

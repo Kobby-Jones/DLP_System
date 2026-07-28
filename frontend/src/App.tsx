@@ -16,6 +16,7 @@ import { ReportsPage } from "@/routes/ReportsPage";
 import { ModelPerformancePage } from "@/routes/ModelPerformancePage";
 import { SettingsPage } from "@/routes/SettingsPage";
 import { AuthorizationsPage } from "@/routes/AuthorizationsPage";
+import { AccessWindowsPage } from "@/routes/AccessWindowsPage";
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false } },
@@ -43,6 +44,7 @@ export default function App() {
                 <Route path="/incidents" element={<IncidentsPage />} />
                 <Route path="/policies" element={<PoliciesPage />} />
                 <Route path="/authorizations" element={<AuthorizationsPage />} />
+                <Route path="/access-windows" element={<AccessWindowsPage />} />
                 <Route path="/audit" element={<AuditLogsPage />} />
                 <Route path="/reports" element={<ReportsPage />} />
                 <Route path="/models" element={<ModelPerformancePage />} />

@@ -9,7 +9,7 @@ from app.db.session import get_db
 from app.models.enums import RoleName
 from app.models.user import User
 from app.schemas.common import Page
-from app.schemas.user import UserCreate, UserRead, UserUpdate
+from app.schemas.user import UserCreate, UserRead, UserRemovalResult, UserUpdate
 from app.services import audit_service, user_service
 
 router = APIRouter(prefix="/users", tags=["users"])
@@ -91,20 +91,61 @@ def update_user(
     return user
 
 
-@router.delete("/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/{user_id}", response_model=UserRemovalResult)
 def delete_user(
     user_id: int,
     db: Session = Depends(get_db),
     admin: User = Depends(require_roles(RoleName.ADMIN)),
-) -> Response:
+) -> UserRemovalResult:
+    """Remove a user.
+
+    Accounts with no history are deleted outright. Accounts referenced by
+    devices, events, alerts, audit entries or authorizations are DEACTIVATED
+    instead — they can no longer sign in, but the records that name them stay
+    intact. Deleting those rows would break the audit trail the system exists
+    to provide.
+    """
     user = user_service.get(db, user_id)
     if user is None:
         raise HTTPException(status_code=404, detail="User not found")
     if user.id == admin.id:
         raise HTTPException(status_code=400, detail="You cannot delete your own account")
+
+    outcome, linked = user_service.delete_or_deactivate(db, user)
     audit_service.record(
-        db, action="user.delete", actor_user_id=admin.id, entity_type="user", entity_id=user.id
+        db,
+        action=f"user.{outcome}",
+        actor_user_id=admin.id,
+        entity_type="user",
+        entity_id=user_id,
+        metadata={"email": user.email, "linked_records": linked} if linked else
+                 {"email": user.email},
     )
-    user_service.delete(db, user)
     db.commit()
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+    if outcome == "deleted":
+        detail = "Account deleted; it had no monitoring or audit history."
+    else:
+        summary = ", ".join(f"{count} {name.replace('_', ' ')}"
+                            for name, count in sorted(linked.items()))
+        detail = (f"Account deactivated and can no longer sign in. It is kept "
+                  f"because the audit trail references it ({summary}).")
+    return UserRemovalResult(outcome=outcome, detail=detail, linked_records=linked)
+
+
+@router.post("/{user_id}/reactivate", response_model=UserRead)
+def reactivate_user(
+    user_id: int,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_roles(RoleName.ADMIN)),
+) -> User:
+    """Re-enable a deactivated account."""
+    user = user_service.get(db, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    user_service.reactivate(db, user)
+    audit_service.record(
+        db, action="user.reactivate", actor_user_id=admin.id,
+        entity_type="user", entity_id=user.id, metadata={"email": user.email},
+    )
+    db.commit()
+    return user

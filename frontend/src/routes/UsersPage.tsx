@@ -1,7 +1,7 @@
 import { FormEvent, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { AxiosError } from "axios";
-import { useUsers, useRoles, useCreateUser, useDeleteUser } from "@/hooks/queries";
+import { useUsers, useRoles, useCreateUser, useDeleteUser, useReactivateUser } from "@/hooks/queries";
 import { useAuth } from "@/context/AuthContext";
 import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
@@ -16,6 +16,8 @@ export function UsersPage() {
   const roles = useRoles();
   const createUser = useCreateUser();
   const deleteUser = useDeleteUser();
+  const reactivateUser = useReactivateUser();
+  const [removalNotice, setRemovalNotice] = useState<{ tone: "ok" | "bad"; text: string } | null>(null);
 
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState({ email: "", full_name: "", password: "", role_id: 0 });
@@ -55,6 +57,23 @@ export function UsersPage() {
         )}
       </div>
 
+      {removalNotice && (
+        <div
+          className={`rounded-lg border px-4 py-3 text-sm ${
+            removalNotice.tone === "ok"
+              ? "border-brand-200 bg-brand-50 text-brand-800 dark:border-brand-800 dark:bg-brand-950 dark:text-brand-200"
+              : "border-red-200 bg-red-50 text-red-700 dark:border-red-800 dark:bg-red-950 dark:text-red-300"
+          }`}
+        >
+          <div className="flex items-start justify-between gap-3">
+            <p>{removalNotice.text}</p>
+            <button onClick={() => setRemovalNotice(null)} className="text-xs underline">
+              dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
       <Card className="p-0">
         {users.isLoading ? (
           <div className="flex justify-center p-8">
@@ -92,13 +111,42 @@ export function UsersPage() {
                     </td>
                     <td className="px-5 py-3 text-right">
                       {isAdmin && u.id !== me?.id && (
-                        <button
-                          onClick={() => deleteUser.mutate(u.id)}
-                          className="text-slate-400 hover:text-red-600"
-                          aria-label={`Delete ${u.full_name}`}
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
+                        <div className="flex items-center justify-end gap-3">
+                          {!u.is_active && (
+                            <button
+                              onClick={() =>
+                                reactivateUser.mutate(u.id, {
+                                  onSuccess: () =>
+                                    setRemovalNotice({ tone: "ok", text: `${u.full_name} can sign in again.` }),
+                                })
+                              }
+                              className="text-xs font-medium text-brand-600 hover:underline"
+                            >
+                              Reactivate
+                            </button>
+                          )}
+                          <button
+                            onClick={() =>
+                              deleteUser.mutate(u.id, {
+                                onSuccess: (result) =>
+                                  setRemovalNotice({ tone: "ok", text: result.detail }),
+                                onError: (e: unknown) => {
+                                  const detail = (e as { response?: { data?: { detail?: string } } })
+                                    ?.response?.data?.detail;
+                                  setRemovalNotice({
+                                    tone: "bad",
+                                    text: detail ?? "Could not remove this user.",
+                                  });
+                                },
+                              })
+                            }
+                            disabled={deleteUser.isPending}
+                            className="text-slate-400 hover:text-red-600 disabled:opacity-50"
+                            aria-label={`Remove ${u.full_name}`}
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </div>
                       )}
                     </td>
                   </tr>

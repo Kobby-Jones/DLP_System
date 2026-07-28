@@ -177,3 +177,49 @@ export interface AuthorizationCreateInput {
   channel?: string | null;
   device_id?: number | null;
 }
+
+// ---- Phase 19: administrator-defined access windows ----
+
+export interface AccessWindow {
+  id: number;
+  user_id: number;
+  user_email: string | null;
+  label: string;
+  days: number[];
+  start_minute: number;
+  end_minute: number;
+  outside_response: "warn" | "alert" | "block";
+  sensitive_only: boolean;
+  is_active: boolean;
+  note: string | null;
+  summary: string;
+  currently_inside: boolean;
+  created_at: string;
+}
+
+export interface AccessWindowCreateInput {
+  user_id: number;
+  label: string;
+  days: number[];
+  start_minute: number;
+  end_minute: number;
+  outside_response: "warn" | "alert" | "block";
+  sensitive_only: boolean;
+  note?: string | null;
+}
+
+export interface AccessCheck {
+  user_id: number;
+  allowed_now: boolean;
+  local_time: string;
+  timezone: string;
+  outside_response: "warn" | "alert" | "block" | null;
+  reason: string | null;
+  windows: AccessWindow[];
+}
+
+export interface UserRemovalResult {
+  outcome: "deleted" | "deactivated";
+  detail: string;
+  linked_records: Record<string, number>;
+}

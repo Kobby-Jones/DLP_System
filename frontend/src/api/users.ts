@@ -1,5 +1,5 @@
 import { api } from "./client";
-import type { CreateUserInput, Page, User } from "@/lib/types";
+import type { CreateUserInput, Page, User, UserRemovalResult } from "@/lib/types";
 
 export async function listUsers(limit = 50, offset = 0): Promise<Page<User>> {
   const { data } = await api.get<Page<User>>("/users", { params: { limit, offset } });
@@ -11,6 +11,10 @@ export async function createUser(input: CreateUserInput): Promise<User> {
   return data;
 }
 
-export async function deleteUser(id: number): Promise<void> {
-  await api.delete(`/users/${id}`);
+export async function reactivateUser(id: number): Promise<User> {
+  return (await api.post<User>(`/users/${id}/reactivate`)).data;
+}
+
+export async function deleteUser(id: number): Promise<UserRemovalResult> {
+  return (await api.delete<UserRemovalResult>(`/users/${id}`)).data;
 }

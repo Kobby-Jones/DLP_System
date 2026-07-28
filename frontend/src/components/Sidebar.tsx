@@ -1,7 +1,7 @@
 import { NavLink } from "react-router-dom";
 import {
   LayoutDashboard, Users, ShieldCheck, Bell, FileWarning, ScrollText,
-  BarChart3, Settings as SettingsIcon, Cpu, SlidersHorizontal, KeyRound,
+  BarChart3, Settings as SettingsIcon, Cpu, SlidersHorizontal, KeyRound, CalendarClock,
 } from "lucide-react";
 import { cn } from "@/lib/cn";
 
@@ -11,6 +11,7 @@ const active = [
   { to: "/incidents", label: "Incidents", icon: FileWarning },
   { to: "/policies", label: "Policies", icon: SlidersHorizontal },
   { to: "/authorizations", label: "Authorizations", icon: KeyRound },
+  { to: "/access-windows", label: "Access Windows", icon: CalendarClock },
   { to: "/models", label: "Model Performance", icon: Cpu },
   { to: "/reports", label: "Reports", icon: BarChart3 },
   { to: "/audit", label: "Audit Logs", icon: ScrollText },
