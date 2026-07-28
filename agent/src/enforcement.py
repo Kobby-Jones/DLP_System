@@ -66,6 +66,13 @@ class Notifier:
         """Returns True if a notification command was launched."""
         if not self.enabled:
             return False
+        if sys.platform.startswith("win") and self._send_to_active_session(title, message):
+            # Delivered straight into the logged-in user's session — this is
+            # the path that actually works when the caller is a Session-0
+            # Windows Service (LOCAL SYSTEM has no desktop of its own, so a
+            # toast/PowerShell command launched from here is invisible; see
+            # agent/README.md "Windows notification delivery").
+            return True
         try:
             cmd = self._command(title, message)
         except Exception:  # pragma: no cover - defensive
@@ -85,6 +92,45 @@ class Notifier:
             return True
         except OSError as exc:
             logger.warning("Desktop notification failed: %s", exc)
+            return False
+
+    @staticmethod
+    def _send_to_active_session(title: str, message: str) -> bool:
+        """Deliver a message into the current active console session via the
+        WTSSendMessage API (stdlib-only, via ctypes — no pywin32 dependency).
+
+        This is the only reliable way for a process running as LOCAL SYSTEM in
+        Session 0 (a Windows Service) to put anything on the logged-in user's
+        screen: Session 0 is isolated from every user desktop, so a toast or
+        `msg` command *launched from* Session 0 completes without error but is
+        never seen by anyone. WTSSendMessage exists specifically to cross that
+        boundary. Returns False (never raises) if there is no logged-in
+        session, or if the call is unavailable (non-Windows, sandboxed, etc.)
+        — callers fall back to the PowerShell toast, which is correct for the
+        tray build running inside the user's own session.
+        """
+        try:
+            import ctypes
+
+            wtsapi = ctypes.windll.wtsapi32  # type: ignore[attr-defined]
+            session_id = wtsapi.WTSGetActiveConsoleSessionId()
+            if session_id in (0xFFFFFFFF, -1):
+                return False  # nobody logged in at the console
+
+            response = ctypes.c_int()
+            ok = wtsapi.WTSSendMessageW(
+                None,               # local server
+                session_id,
+                title, len(title) * 2,
+                message, len(message) * 2,
+                0,                  # MB_OK
+                0,                  # no timeout
+                ctypes.byref(response),
+                False,              # don't block waiting for the user to click OK
+            )
+            return bool(ok)
+        except Exception:  # noqa: BLE001 - must never break the enforcement loop
+            logger.exception("WTSSendMessage delivery failed")
             return False
 
     # The command is built (and unit-tested) separately from being launched.
