@@ -260,3 +260,65 @@ def test_usb_burst_keeps_every_path_and_file(tmp_path: Path):
     assert len(merged) == 1
     assert len(merged[0].paths) == 3
     assert len(merged[0].files) == 3
+
+
+# ------------------------------------------- external USB disks on Windows --
+# Windows reports a self-powered external USB hard disk as DRIVE_FIXED, exactly
+# like the internal system disk, because its media is sealed in. Trusting the
+# drive type alone left the largest exfiltration device in a typical office
+# unmonitored, so a "fixed" disk is asked which bus it is really on.
+
+_REMOVABLE, _FIXED, _REMOTE, _CDROM = 2, 3, 4, 5
+_USB, _SD, _SATA, _NVME = 0x07, 0x0C, 0x0B, 0x11
+
+
+def _mask(*letters):
+    return sum(1 << (ord(c) - ord("A")) for c in letters)
+
+
+def _classify(drives: dict, buses: dict):
+    """drives: {'C': drive_type}, buses: {'C': bus_type}"""
+    return UsbCollector._classify_drives(
+        _mask(*drives),
+        lambda root: drives[root[0]],
+        lambda letter: buses.get(letter),
+    )
+
+
+def test_external_usb_hard_disk_is_treated_as_removable():
+    """The reported bug: copying to an external drive produced no event."""
+    found = _classify({"C": _FIXED, "E": _FIXED}, {"C": _NVME, "E": _USB})
+    assert found == {"E:\\"}
+
+
+def test_usb_stick_still_detected_without_a_bus_query():
+    """A flash stick reports DRIVE_REMOVABLE; no second question needed."""
+    found = _classify({"C": _FIXED, "F": _REMOVABLE}, {"C": _SATA})
+    assert found == {"F:\\"}
+
+
+def test_internal_disks_are_left_alone():
+    found = _classify({"C": _FIXED, "D": _FIXED}, {"C": _NVME, "D": _SATA})
+    assert found == set()
+
+
+def test_sd_card_in_a_builtin_reader_counts():
+    found = _classify({"G": _FIXED}, {"G": _SD})
+    assert found == {"G:\\"}
+
+
+def test_network_and_optical_drives_are_ignored():
+    found = _classify({"Z": _REMOTE, "D": _CDROM}, {})
+    assert found == set()
+
+
+def test_an_unanswerable_bus_query_does_not_promote_a_fixed_disk():
+    """A drive that refuses the query stays unmonitored rather than being
+    guessed at; pin it with usb_extra_mounts if it really is portable."""
+    found = _classify({"C": _FIXED}, {})       # bus_type_of returns None
+    assert found == set()
+
+
+def test_bus_query_is_a_no_op_off_windows():
+    assert UsbCollector._removable_windows() == set()
+    assert UsbCollector._storage_bus_type("E") is None

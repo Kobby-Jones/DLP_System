@@ -23,9 +23,16 @@ which meant policies matching `destination: usb` could never fire. The USB colle
 each mounted volume itself, and every event carries `paths`, so a BLOCK decision quarantines the
 copy **off** the stick exactly as it does for a local folder.
 
-Known limitation: a self-powered external USB hard disk often reports itself to Windows as
-`DRIVE_FIXED`, indistinguishable from an internal disk without querying the SetupAPI device tree.
-Pin such a drive with `usb_extra_mounts = E:\` in `agent.ini`.
+External USB hard disks are handled too. `GetDriveTypeW` answers "is the *media* removable?",
+so a sealed external disk reports `DRIVE_FIXED` exactly like the internal system disk — which used
+to leave the largest exfiltration device in a typical office unmonitored. Any drive Windows calls
+fixed is therefore asked one further question via `IOCTL_STORAGE_QUERY_PROPERTY`: which bus is it
+really on? USB, FireWire, SD and MMC are treated as removable; internal SATA/NVMe disks are left
+alone. The query opens the volume with zero desired access, so it needs no admin rights and cannot
+read user data.
+
+If a drive still isn't picked up (an unusual enclosure that refuses the query), pin it with
+`usb_extra_mounts = E:\` in `agent.ini`.
 
 ### Printing is the one channel the agent can genuinely veto
 A print job sits in the spooler queue between "user pressed Print" and "paper comes out". With

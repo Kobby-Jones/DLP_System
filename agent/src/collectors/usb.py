@@ -20,14 +20,27 @@ folder.
 Mount discovery is deliberately layered so the collector works with or without
 optional dependencies:
   - psutil, when installed, reports removable partitions on every platform
-  - Windows: GetLogicalDrives + GetDriveTypeW via ctypes (stdlib only)
+  - Windows: GetDriveTypeW, plus a storage-bus query for disks Windows calls
+    "fixed" (see below) - both via ctypes, stdlib only
   - POSIX: the conventional automount roots (/media, /run/media, /Volumes)
-  - anything pinned in `usb_extra_mounts`, for drives the OS misreports
+  - anything pinned in `usb_extra_mounts`, for drives the OS still misreports
 
-Known limitation, stated rather than hidden: a self-powered external USB hard
-disk often reports itself to Windows as DRIVE_FIXED, indistinguishable from an
-internal disk without querying the SetupAPI device tree. Pin such a drive with
-`usb_extra_mounts = E:\\` in agent.ini to have it treated as removable.
+Why the bus query is needed
+---------------------------
+`GetDriveTypeW` answers "is the *media* removable?", not "is the *drive*
+removable?". A USB flash stick answers DRIVE_REMOVABLE because you can pull the
+media out. A self-powered external USB hard disk answers DRIVE_FIXED, exactly
+like the internal system disk, because its platters are sealed inside - even
+though a user can unplug the whole thing and walk out with it. Trusting
+GetDriveTypeW alone therefore left the single largest exfiltration device in a
+typical office completely unmonitored.
+
+So any drive Windows calls "fixed" is asked one further question, through
+IOCTL_STORAGE_QUERY_PROPERTY: what bus are you actually on? USB, FireWire, SD
+and MMC are all portable regardless of what the drive type said. Internal
+SATA/NVMe disks answer with their own bus types and are correctly left alone.
+The handle is opened with zero desired access, which is a metadata-only query
+and needs no administrator rights.
 """
 from __future__ import annotations
 
@@ -51,6 +64,26 @@ except Exception:  # pragma: no cover - optional dep
 _POSIX_MEDIA_ROOTS = ("/media", "/run/media", "/Volumes")
 
 _DRIVE_REMOVABLE = 2
+_DRIVE_FIXED = 3
+
+# Storage buses that mean "the user can unplug this and carry it away", even
+# when Windows reports the drive itself as fixed.
+_PORTABLE_BUS_TYPES = {
+    0x07,  # BusTypeUsb   - external USB HDDs and SSDs
+    0x0A,  # BusType1394  - FireWire enclosures
+    0x0C,  # BusTypeSd    - SD cards in a built-in reader
+    0x0D,  # BusTypeMmc   - MMC/eMMC cards
+}
+_BUS_TYPE_NAMES = {0x07: "USB", 0x0A: "FireWire", 0x0C: "SD", 0x0D: "MMC"}
+
+_IOCTL_STORAGE_QUERY_PROPERTY = 0x002D1400
+_STORAGE_DEVICE_PROPERTY = 0
+_PROPERTY_STANDARD_QUERY = 0
+_FILE_SHARE_READ_WRITE = 0x00000003
+_OPEN_EXISTING = 3
+# Byte offset of BusType within STORAGE_DEVICE_DESCRIPTOR; the reply must reach
+# at least this far to be usable.
+_BUS_TYPE_MIN_BYTES = 32
 
 
 class UsbCollector(Collector):
@@ -114,7 +147,122 @@ class UsbCollector(Collector):
         return {m for m in mounts if m}
 
     @staticmethod
-    def _removable_windows() -> set[str]:
+    def _storage_bus_type(letter: str) -> int | None:
+        """The bus a drive letter actually sits on, or None if unknowable.
+
+        Uses IOCTL_STORAGE_QUERY_PROPERTY with StorageDeviceProperty. The volume
+        handle is opened with a desired access of 0 - enough to ask the driver
+        about itself, not enough to read a single byte of data - so this works
+        without administrator rights and cannot touch user content.
+        """
+        if os.name != "nt":
+            return None
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class STORAGE_PROPERTY_QUERY(ctypes.Structure):
+                _fields_ = [
+                    ("PropertyId", wintypes.DWORD),
+                    ("QueryType", wintypes.DWORD),
+                    ("AdditionalParameters", ctypes.c_byte * 1),
+                ]
+
+            class STORAGE_DEVICE_DESCRIPTOR(ctypes.Structure):
+                _fields_ = [
+                    ("Version", wintypes.DWORD),
+                    ("Size", wintypes.DWORD),
+                    ("DeviceType", ctypes.c_byte),
+                    ("DeviceTypeModifier", ctypes.c_byte),
+                    ("RemovableMedia", ctypes.c_byte),
+                    ("CommandQueueing", ctypes.c_byte),
+                    ("VendorIdOffset", wintypes.DWORD),
+                    ("ProductIdOffset", wintypes.DWORD),
+                    ("ProductRevisionOffset", wintypes.DWORD),
+                    ("SerialNumberOffset", wintypes.DWORD),
+                    ("BusType", wintypes.DWORD),
+                    ("RawPropertiesLength", wintypes.DWORD),
+                    ("RawDeviceProperties", ctypes.c_byte * 1),
+                ]
+
+            kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+            kernel32.CreateFileW.restype = wintypes.HANDLE
+            kernel32.CreateFileW.argtypes = [
+                wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+            ]
+            invalid = ctypes.c_void_p(-1).value
+
+            # The \\.\X: form addresses the volume itself rather than its
+            # contents, which is what the storage driver answers questions about.
+            handle = kernel32.CreateFileW(
+                f"\\\\.\\{letter}:", 0, _FILE_SHARE_READ_WRITE, None,
+                _OPEN_EXISTING, 0, None,
+            )
+            if not handle or handle == invalid:
+                return None
+            try:
+                query = STORAGE_PROPERTY_QUERY(
+                    _STORAGE_DEVICE_PROPERTY, _PROPERTY_STANDARD_QUERY,
+                    (ctypes.c_byte * 1)(),
+                )
+                # Generous buffer: the descriptor is followed by variable-length
+                # vendor/product strings we do not read but must not truncate.
+                buffer = ctypes.create_string_buffer(1024)
+                returned = wintypes.DWORD()
+                ok = kernel32.DeviceIoControl(
+                    handle, _IOCTL_STORAGE_QUERY_PROPERTY,
+                    ctypes.byref(query), ctypes.sizeof(query),
+                    buffer, ctypes.sizeof(buffer),
+                    ctypes.byref(returned), None,
+                )
+                if not ok or returned.value < _BUS_TYPE_MIN_BYTES:
+                    return None
+                descriptor = ctypes.cast(
+                    buffer, ctypes.POINTER(STORAGE_DEVICE_DESCRIPTOR)
+                ).contents
+                return int(descriptor.BusType)
+            finally:
+                kernel32.CloseHandle(handle)
+        except Exception:  # noqa: BLE001 - a probe must never crash the agent
+            logger.exception("Storage bus query failed for %s:", letter)
+            return None
+
+    @staticmethod
+    def _classify_drives(mask: int, drive_type_of, bus_type_of) -> set[str]:
+        """Decide which drive letters count as removable.
+
+        Pure decision logic, with the two Win32 lookups injected, so the rule
+        that actually matters - an external USB disk is removable even though
+        Windows calls it fixed - is testable off Windows.
+        """
+        found: set[str] = set()
+        for index in range(26):
+            if not (mask >> index) & 1:
+                continue
+            letter = chr(ord("A") + index)
+            root = f"{letter}:\\"
+            drive_type = drive_type_of(root)
+
+            if drive_type == _DRIVE_REMOVABLE:
+                found.add(root)
+                continue
+            if drive_type != _DRIVE_FIXED:
+                continue  # network, optical, RAM disk - not our concern here
+
+            # Windows says fixed. Ask the hardware what it is really plugged
+            # into: an external USB disk is fixed media on a portable bus.
+            bus = bus_type_of(letter)
+            if bus in _PORTABLE_BUS_TYPES:
+                logger.info(
+                    "Treating %s as removable: reported as a fixed disk but "
+                    "attached over %s", root, _BUS_TYPE_NAMES.get(bus, "a portable bus"),
+                )
+                found.add(root)
+        return found
+
+    @classmethod
+    def _removable_windows(cls) -> set[str]:
         """Removable drive letters via the Win32 API (no third-party deps)."""
         if os.name != "nt":
             return set()
@@ -122,15 +270,11 @@ class UsbCollector(Collector):
             import ctypes
 
             kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
-            mask = kernel32.GetLogicalDrives()
-            found: set[str] = set()
-            for index in range(26):
-                if not (mask >> index) & 1:
-                    continue
-                root = f"{chr(ord('A') + index)}:\\"
-                if kernel32.GetDriveTypeW(ctypes.c_wchar_p(root)) == _DRIVE_REMOVABLE:
-                    found.add(root)
-            return found
+            return cls._classify_drives(
+                kernel32.GetLogicalDrives(),
+                lambda root: kernel32.GetDriveTypeW(ctypes.c_wchar_p(root)),
+                cls._storage_bus_type,
+            )
         except Exception:  # noqa: BLE001
             logger.exception("Win32 removable-drive enumeration failed")
             return set()
