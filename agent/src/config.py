@@ -20,7 +20,7 @@ from pathlib import Path
 
 from src.paths import config_path
 
-AGENT_VERSION = "0.8.5"
+AGENT_VERSION = "0.9.0"
 
 
 def _folders(value: str | None) -> list[str]:
@@ -62,6 +62,22 @@ def _bool(value: str | None, default: bool) -> bool:
     return default
 
 
+def _int(value: str | None, default: int) -> int:
+    """Parse a hand-edited integer, falling back rather than erroring."""
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return default
+
+
+def _float(value: str | None, default: float) -> float:
+    """Parse a hand-edited float, falling back rather than erroring."""
+    try:
+        return float(str(value).strip())
+    except (TypeError, ValueError):
+        return default
+
+
 @dataclass
 class AgentConfig:
     backend_url: str = field(default_factory=lambda: os.environ.get("DLP_BACKEND_URL", "http://localhost:8000"))
@@ -77,6 +93,45 @@ class AgentConfig:
     # Optional drop folders approximating print / email-attachment capture.
     print_folder: str | None = field(default_factory=lambda: os.environ.get("DLP_PRINT_FOLDER"))
     email_folder: str | None = field(default_factory=lambda: os.environ.get("DLP_EMAIL_FOLDER"))
+
+    # Removable media. Detecting the insertion of a drive is not enough to
+    # enforce a USB policy - the files written to the drive are the event that
+    # matters - so the USB collector watches the contents of every mounted
+    # removable volume as well.
+    usb_scan_enabled: bool = field(
+        default_factory=lambda: _bool(os.environ.get("DLP_USB_SCAN_ENABLED"), True)
+    )
+    # Drives the OS misreports as fixed (typically self-powered external USB
+    # disks) can be pinned here so they are treated as removable anyway.
+    usb_extra_mounts: list[str] = field(
+        default_factory=lambda: _folders(os.environ.get("DLP_USB_EXTRA_MOUNTS"))
+    )
+    usb_max_files: int = field(
+        default_factory=lambda: _int(os.environ.get("DLP_USB_MAX_FILES"), 20_000)
+    )
+
+    # Print monitoring reads the OS print spooler directly (Windows winspool /
+    # POSIX CUPS), which is what makes printer policies enforceable without a
+    # print-to-folder driver.
+    print_spooler_enabled: bool = field(
+        default_factory=lambda: _bool(os.environ.get("DLP_PRINT_SPOOLER_ENABLED"), True)
+    )
+    # Pause each job on arrival and only release it once the server's decision
+    # is in, so a BLOCK cancels the job before anything is printed. Costs up to
+    # one poll interval of latency per print job.
+    print_hold_enabled: bool = field(
+        default_factory=lambda: _bool(os.environ.get("DLP_PRINT_HOLD_ENABLED"), True)
+    )
+    # A held job is released regardless after this many seconds, so an
+    # unreachable server can never leave a user unable to print.
+    print_max_hold_seconds: float = field(
+        default_factory=lambda: _float(os.environ.get("DLP_PRINT_MAX_HOLD_SECONDS"), 60.0)
+    )
+
+    # Files above this size are inventoried by name and size but not hashed.
+    hash_max_bytes: int = field(
+        default_factory=lambda: _int(os.environ.get("DLP_HASH_MAX_BYTES"), 20 * 1024 * 1024)
+    )
 
     poll_interval: float = field(default_factory=lambda: float(os.environ.get("DLP_POLL_INTERVAL", "3")))
     heartbeat_interval: float = field(default_factory=lambda: float(os.environ.get("DLP_HEARTBEAT_INTERVAL", "30")))
@@ -128,6 +183,17 @@ class AgentConfig:
             cloud_folders=_folders(pick("DLP_CLOUD_FOLDERS", "cloud_folders")),
             print_folder=pick("DLP_PRINT_FOLDER", "print_folder"),
             email_folder=pick("DLP_EMAIL_FOLDER", "email_folder"),
+            usb_scan_enabled=_bool(pick("DLP_USB_SCAN_ENABLED", "usb_scan_enabled"), True),
+            usb_extra_mounts=_folders(pick("DLP_USB_EXTRA_MOUNTS", "usb_extra_mounts")),
+            usb_max_files=_int(pick("DLP_USB_MAX_FILES", "usb_max_files"), 20_000),
+            print_spooler_enabled=_bool(
+                pick("DLP_PRINT_SPOOLER_ENABLED", "print_spooler_enabled"), True
+            ),
+            print_hold_enabled=_bool(pick("DLP_PRINT_HOLD_ENABLED", "print_hold_enabled"), True),
+            print_max_hold_seconds=_float(
+                pick("DLP_PRINT_MAX_HOLD_SECONDS", "print_max_hold_seconds"), 60.0
+            ),
+            hash_max_bytes=_int(pick("DLP_HASH_MAX_BYTES", "hash_max_bytes"), 20 * 1024 * 1024),
             poll_interval=float(pick("DLP_POLL_INTERVAL", "poll_interval", "3")),
             heartbeat_interval=float(pick("DLP_HEARTBEAT_INTERVAL", "heartbeat_interval", "30")),
             enforcement_enabled=_bool(pick("DLP_ENFORCEMENT_ENABLED", "enforcement_enabled"), True),
@@ -145,5 +211,6 @@ class AgentConfig:
             f"backend={self.backend_url} user={self.user_email} host={self.hostname} "
             f"folders={len(self.monitored_folders)} cloud={len(self.cloud_folders)} "
             f"poll={self.poll_interval}s enforce={self.enforcement_enabled} "
-            f"notify={self.notifications_enabled}"
+            f"notify={self.notifications_enabled} usb_scan={self.usb_scan_enabled} "
+            f"print_spooler={self.print_spooler_enabled} print_hold={self.print_hold_enabled}"
         )

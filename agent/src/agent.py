@@ -10,6 +10,7 @@ from src.collectors.base import Collector
 from src.collectors.clipboard import ClipboardCollector
 from src.collectors.filesystem import FilesystemCollector
 from src.collectors.limited import EmailCollector, PrintCollector
+from src.collectors.printer import PrintSpoolerCollector
 from src.collectors.usb import UsbCollector
 from src.enforcement import Enforcer
 from src.event import Event
@@ -28,6 +29,12 @@ def _estimate_sensitivity(file_name: str | None) -> float:
         return 0.0
     lowered = file_name.lower()
     return 0.8 if any(h in lowered for h in _SENSITIVE_HINTS) else 0.0
+
+
+def _merge_meta(group: list[Event]) -> dict:
+    """Union the local-only handles of a burst (currently print spooler jobs)."""
+    jobs = [job for ev in group for job in (ev.meta or {}).get("jobs", [])]
+    return {"jobs": jobs} if jobs else {}
 
 
 def aggregate_burst(events: list[Event]) -> list[Event]:
@@ -69,8 +76,14 @@ def aggregate_burst(events: list[Event]) -> list[Event]:
                 file_name=(f"{names[0]} (+{len(names) - 1} more)" if len(names) > 1
                            else (names[0] if names else None)),
                 occurred_at=first.occurred_at,
+                # Union of the burst's file metadata, so the server still
+                # inventories every file even though they arrive as one event.
+                files=[f for e in group for f in e.files],
                 # Union of the burst's paths, so a BLOCK quarantines every file.
                 paths=[p for e in group for p in e.paths],
+                # Union of the burst's vetoable handles, so a BLOCK cancels
+                # every spooled job in the burst, not just the first.
+                meta=_merge_meta(group),
             )
         )
     return merged
@@ -92,12 +105,26 @@ class Agent:
         self._last_heartbeat = 0.0
 
     def _build_collectors(self) -> list[Collector]:
-        collectors = [
-            FilesystemCollector(self.config.monitored_folders, self.config.cloud_folders),
-            UsbCollector(),
+        cfg = self.config
+        collectors: list[Collector] = [
+            FilesystemCollector(cfg.monitored_folders, cfg.cloud_folders,
+                                hash_max_bytes=cfg.hash_max_bytes),
+            UsbCollector(scan_contents=cfg.usb_scan_enabled,
+                         extra_mounts=cfg.usb_extra_mounts,
+                         max_files=cfg.usb_max_files,
+                         hash_max_bytes=cfg.hash_max_bytes),
             ClipboardCollector(),
-            PrintCollector(self.config.print_folder),
-            EmailCollector(self.config.email_folder),
+        ]
+        if cfg.print_spooler_enabled:
+            # Holding jobs is only meaningful when the agent is allowed to act
+            # on a BLOCK; in monitor-only mode jobs are reported, never paused.
+            collectors.append(PrintSpoolerCollector(
+                hold_jobs=cfg.print_hold_enabled and cfg.enforcement_enabled,
+                max_hold_seconds=cfg.print_max_hold_seconds,
+            ))
+        collectors += [
+            PrintCollector(cfg.print_folder),
+            EmailCollector(cfg.email_folder),
         ]
         active = [c for c in collectors if c.available]
         logger.info("Active collectors: %s", ", ".join(c.name for c in active) or "(none)")
@@ -156,11 +183,13 @@ class Agent:
         decisions = getattr(self.client, "last_decisions", None) or []
         if decisions:
             result = self.enforcer.apply(sent, decisions)
-            if result.quarantined or result.notified or result.clipboard_cleared:
+            if (result.quarantined or result.notified or result.clipboard_cleared
+                    or result.print_jobs_cancelled):
                 logger.info(
                     "Enforcement: %d file(s) quarantined, %d notification(s), "
-                    "%d clipboard clear(s)",
+                    "%d clipboard clear(s), %d print job(s) cancelled",
                     result.quarantined, result.notified, result.clipboard_cleared,
+                    result.print_jobs_cancelled,
                 )
         return accepted
 
@@ -192,3 +221,21 @@ class Agent:
         except KeyboardInterrupt:
             logger.info("Shutting down; flushing %d buffered events.", len(self._buffer))
             self.flush()
+        finally:
+            self.release_held_jobs()
+
+    def release_held_jobs(self) -> int:
+        """Release any print jobs still paused awaiting a decision.
+
+        Called on shutdown so stopping the agent can never leave a user with a
+        permanently stuck print queue.
+        """
+        released = 0
+        for collector in self.collectors:
+            releaser = getattr(collector, "release_all", None)
+            if callable(releaser):
+                try:
+                    released += releaser()
+                except Exception:  # noqa: BLE001 - shutdown is best effort
+                    logger.exception("Failed to release held jobs on %s", collector.name)
+        return released

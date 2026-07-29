@@ -24,7 +24,13 @@ from app.schemas.agent import (
     EventsBatch,
     HeartbeatRequest,
 )
-from app.services import alert_engine, audit_service, decision_service, user_service
+from app.services import (
+    alert_engine,
+    audit_service,
+    decision_service,
+    file_inventory,
+    user_service,
+)
 
 router = APIRouter(prefix="/agent", tags=["agent"])
 
@@ -88,6 +94,7 @@ def ingest_events(
 ) -> EventsAccepted:
     now = dt.datetime.now(dt.timezone.utc)
     count = 0
+    new_files = 0
     outcomes: list[EventDecisionOut] = []
     for index, ev in enumerate(batch.events):
         features = {"recent_sensitive_count": ev.recent_sensitive_count}
@@ -109,6 +116,15 @@ def ingest_events(
         )
         db.add(behaviour_event)
         db.flush()
+        # Record the files behind this event so the server keeps an inventory of
+        # what the agents have actually seen (the dashboard's "Files scanned").
+        new_files += file_inventory.record_event_files(
+            db,
+            event_in=ev,
+            device_id=device.id,
+            user_id=device.assigned_user_id,
+            seen_at=behaviour_event.occurred_at or now,
+        )
         # Two-stage decision: sensitivity + behaviour risk -> policy -> response.
         decision = decision_service.evaluate_event(db, behaviour_event)
         # Serious responses raise alerts (and roll up into incidents).
@@ -137,7 +153,7 @@ def ingest_events(
         actor_type=ActorType.AGENT,
         entity_type="device",
         entity_id=device.id,
-        metadata={"accepted": count},
+        metadata={"accepted": count, "new_files": new_files},
     )
     db.commit()
     return EventsAccepted(accepted=count, decisions=outcomes)

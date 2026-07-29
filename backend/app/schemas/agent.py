@@ -28,6 +28,14 @@ class HeartbeatRequest(BaseModel):
     agent_version: str | None = None
 
 
+class AgentFileIn(BaseModel):
+    """Metadata for one file behind an event. Never contents, never a path."""
+
+    name: str = Field(max_length=512)
+    hash: str | None = Field(default=None, max_length=64)
+    size: int | None = Field(default=None, ge=0)
+
+
 class AgentEventIn(BaseModel):
     action: ActionType
     channel: str = "local"
@@ -38,6 +46,9 @@ class AgentEventIn(BaseModel):
     recent_sensitive_count: int = Field(default=0, ge=0)
     file_name: str | None = None
     file_hash: str | None = None
+    # Additive: agents older than 0.9.0 omit this and simply contribute no file
+    # inventory. Capped so a malformed or hostile agent cannot flood ingestion.
+    files: list[AgentFileIn] = Field(default_factory=list, max_length=500)
 
 
 class EventsBatch(BaseModel):

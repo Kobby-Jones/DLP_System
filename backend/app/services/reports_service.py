@@ -56,25 +56,113 @@ def dashboard_stats(db: Session) -> dict:
     }
 
 
-def report_summary(db: Session, days: int = 7) -> dict:
-    since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)
-    # Events per day (grouped by calendar date of occurrence).
-    day = func.date(BehaviourEvent.occurred_at)
-    series_rows = db.execute(
-        select(day, func.count())
-        .where(BehaviourEvent.occurred_at >= since)
-        .group_by(day)
-        .order_by(day)
-    ).all()
-    events_per_day = [{"date": str(d), "count": int(n)} for d, n in series_rows]
+GRANULARITIES = ("day", "week", "month")
+
+
+def _bucket(day: dt.date, granularity: str) -> tuple[str, str]:
+    """Map a calendar date to its (bucket key, human label)."""
+    if granularity == "month":
+        return day.strftime("%Y-%m"), day.strftime("%b %Y")
+    if granularity == "week":
+        monday = day - dt.timedelta(days=day.weekday())
+        return monday.isoformat(), f"w/c {monday.strftime('%d %b')}"
+    return day.isoformat(), day.strftime("%d %b")
+
+
+def _parse_day(value) -> dt.date | None:
+    """func.date() returns a date on PostgreSQL and a string on SQLite."""
+    if value is None:
+        return None
+    if isinstance(value, dt.datetime):
+        return value.date()
+    if isinstance(value, dt.date):
+        return value
+    try:
+        return dt.date.fromisoformat(str(value)[:10])
+    except ValueError:
+        return None
+
+
+def _event_series(
+    db: Session,
+    since: dt.datetime | None,
+    until: dt.datetime | None,
+    granularity: str,
+) -> list[dict]:
+    """Event counts bucketed by day, week or month.
+
+    Grouping is done by calendar day in SQL (portable across SQLite and
+    PostgreSQL) and rolled up into weeks or months in Python, which avoids
+    depending on dialect-specific date functions like strftime or date_trunc.
+    """
+    day_expr = func.date(BehaviourEvent.occurred_at)
+    stmt = select(day_expr, func.count())
+    if since is not None:
+        stmt = stmt.where(BehaviourEvent.occurred_at >= since)
+    if until is not None:
+        stmt = stmt.where(BehaviourEvent.occurred_at < until)
+    rows = db.execute(stmt.group_by(day_expr).order_by(day_expr)).all()
+
+    buckets: dict[str, dict] = {}
+    for raw_day, count in rows:
+        day = _parse_day(raw_day)
+        if day is None:
+            continue
+        key, label = _bucket(day, granularity)
+        entry = buckets.setdefault(key, {"date": key, "label": label, "count": 0})
+        entry["count"] += int(count)
+    return [buckets[k] for k in sorted(buckets)]
+
+
+def _filtered_count_by(db: Session, column, date_column, since, until) -> dict[str, int]:
+    stmt = select(column, func.count())
+    if since is not None:
+        stmt = stmt.where(date_column >= since)
+    if until is not None:
+        stmt = stmt.where(date_column < until)
+    rows = db.execute(stmt.group_by(column)).all()
+    return {_enum_val(k): int(n) for k, n in rows}
+
+
+def report_summary(
+    db: Session,
+    days: int | None = 7,
+    since: dt.datetime | None = None,
+    until: dt.datetime | None = None,
+    granularity: str = "day",
+) -> dict:
+    """Analytics over a date range, bucketed by day, week or month.
+
+    `days` is kept for the original callers; passing `since`/`until` overrides
+    it, which is how the date filter drives this endpoint.
+    """
+    granularity = granularity if granularity in GRANULARITIES else "day"
+    if since is None and until is None and days:
+        since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)
+
+    range_days = days
+    if since is not None:
+        end = until or dt.datetime.now(dt.timezone.utc)
+        range_days = max(1, (end - since).days)
 
     return {
-        "range_days": days,
-        "events_per_day": events_per_day,
-        "decisions_by_response": _count_by(db, Decision.final_response),
-        "alerts_by_severity": _count_by(db, Alert.severity),
-        "risk_by_level": _count_by(db, Decision.risk_level),
-        "classification_by_class": _count_by(db, Classification.predicted_class),
+        "range_days": range_days,
+        "granularity": granularity,
+        "since": since.isoformat() if since else None,
+        "until": until.isoformat() if until else None,
+        "events_per_day": _event_series(db, since, until, granularity),
+        "decisions_by_response": _filtered_count_by(
+            db, Decision.final_response, Decision.decided_at, since, until
+        ),
+        "alerts_by_severity": _filtered_count_by(
+            db, Alert.severity, Alert.created_at, since, until
+        ),
+        "risk_by_level": _filtered_count_by(
+            db, Decision.risk_level, Decision.decided_at, since, until
+        ),
+        "classification_by_class": _filtered_count_by(
+            db, Classification.predicted_class, Classification.classified_at, since, until
+        ),
     }
 
 

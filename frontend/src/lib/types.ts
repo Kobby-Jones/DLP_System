@@ -48,6 +48,15 @@ export interface Alert {
   assigned_to: number | null;
   created_at: string;
   updated_at: string;
+  // Resolved server-side so no screen renders a bare foreign key.
+  incident_title: string | null;
+  user_id: number | null;
+  user_name: string | null;
+  device_id: number | null;
+  device_hostname: string | null;
+  assigned_to_name: string | null;
+  action: string | null;
+  channel: string | null;
 }
 
 export interface Incident {
@@ -58,8 +67,13 @@ export interface Incident {
   status: string;
   opened_by: number | null;
   assigned_to: number | null;
+  subject_user_id: number | null;
   created_at: string;
   closed_at: string | null;
+  subject_user_name: string | null;
+  opened_by_name: string | null;
+  assigned_to_name: string | null;
+  alert_count: number;
 }
 
 export interface Policy {
@@ -82,6 +96,10 @@ export interface AuditLog {
   entity_id: number | null;
   metadata: Record<string, unknown> | null;
   created_at: string;
+  // Who did it, and what it was done to, as names rather than ids.
+  actor_name: string | null;
+  actor_label: string;
+  entity_label: string | null;
 }
 
 export interface DashboardStats {
@@ -101,8 +119,13 @@ export interface DashboardStats {
 }
 
 export interface ReportSummary {
-  range_days: number;
-  events_per_day: { date: string; count: number }[];
+  range_days: number | null;
+  granularity: Granularity;
+  since: string | null;
+  until: string | null;
+  period: string;
+  range_label: string;
+  events_per_day: { date: string; label: string; count: number }[];
   decisions_by_response: Record<string, number>;
   alerts_by_severity: Record<string, number>;
   risk_by_level: Record<string, number>;
@@ -222,4 +245,49 @@ export interface UserRemovalResult {
   outcome: "deleted" | "deactivated";
   detail: string;
   linked_records: Record<string, number>;
+}
+
+
+// ---- Phase 20: devices tab + shared date filtering ----
+
+export type PeriodOption =
+  | "all"
+  | "today"
+  | "yesterday"
+  | "this_week"
+  | "this_month"
+  | "this_year"
+  | "24h"
+  | "7d"
+  | "30d"
+  | "90d"
+  | "365d"
+  | "custom";
+
+export interface DateFilterValue {
+  period: PeriodOption;
+  /** yyyy-mm-dd, only used when period is "custom". */
+  since?: string;
+  until?: string;
+}
+
+export type Granularity = "day" | "week" | "month";
+
+export interface Device {
+  id: number;
+  hostname: string;
+  os: string | null;
+  os_version: string | null;
+  agent_version: string | null;
+  mac_address: string | null;
+  status: "pending" | "enrolled" | "revoked";
+  assigned_user_id: number | null;
+  assigned_user_name: string | null;
+  assigned_user_email: string | null;
+  /** When the agent enrolled — the device's joining time. */
+  enrolled_at: string;
+  last_seen_at: string | null;
+  is_online: boolean;
+  last_seen_label: string;
+  events_reported: number;
 }

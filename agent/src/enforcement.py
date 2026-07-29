@@ -10,6 +10,10 @@ module turns those decisions into local action:
            and the user is told what happened and who to contact
 - clipboard block -> the clipboard is cleared (only possible when the optional
            pyperclip dependency is present, i.e. the tray build)
+- print block -> the spooled print job is cancelled outright. Printing is the
+           one channel where the agent genuinely prevents the operation rather
+           than containing it afterwards: the collector pauses each job as it
+           enters the queue, so a BLOCK kills it before anything reaches paper.
 
 Honest scope note (documented, not hidden): a userspace agent without a kernel
 filesystem-filter driver cannot veto an operation *before* it happens. What it
@@ -113,7 +117,12 @@ class Notifier:
             import ctypes
 
             wtsapi = ctypes.windll.wtsapi32  # type: ignore[attr-defined]
-            session_id = wtsapi.WTSGetActiveConsoleSessionId()
+            kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+            # WTSGetActiveConsoleSessionId is exported by kernel32.dll, not
+            # wtsapi32.dll — calling it on the wtsapi handle raises
+            # AttributeError ("function ... not found") and aborts delivery
+            # before WTSSendMessageW (which *is* in wtsapi32.dll) ever runs.
+            session_id = kernel32.WTSGetActiveConsoleSessionId()
             if session_id in (0xFFFFFFFF, -1):
                 return False  # nobody logged in at the console
 
@@ -193,6 +202,8 @@ class EnforcementResult:
     notified: int = 0
     quarantined: int = 0
     clipboard_cleared: int = 0
+    print_jobs_cancelled: int = 0
+    print_jobs_released: int = 0
 
 
 class Enforcer:
@@ -251,8 +262,14 @@ class Enforcer:
 
     def _apply_one(self, event: Event, decision: dict, result: EnforcementResult) -> None:
         response = str(decision.get("response", "")).lower()
+
+        # Print jobs are resolved first and for *every* response, including
+        # allow/log: a job the collector paused is waiting on this decision and
+        # must be released even when the verdict is "nothing to see here".
+        print_outcome = self._resolve_print_jobs(event, response, result)
+
         if response not in _NOTIFY_RESPONSES:
-            return  # allow / log: nothing happens on the workstation
+            return  # allow / log: nothing further happens on the workstation
 
         reason = decision.get("reason") or "Data-loss prevention policy"
         subject = event.file_name or event.action.replace("_", " ")
@@ -261,7 +278,12 @@ class Enforcer:
             quarantined, clipboard_cleared = self._block(event, reason)
             result.quarantined += quarantined
             result.clipboard_cleared += clipboard_cleared
-            if quarantined:
+            if print_outcome == "cancelled":
+                message = (
+                    f"Printing of '{subject}' was blocked and the job cancelled. "
+                    f"Reason: {reason}. Contact your supervisor if you need it printed."
+                )
+            elif quarantined:
                 message = (
                     f"'{subject}' was blocked and moved to quarantine. "
                     f"Reason: {reason}. Contact your supervisor to release it."
@@ -299,6 +321,10 @@ class Enforcer:
         """Contain a blocked event. Returns (files_quarantined, clipboards_cleared)."""
         if event.action == "clipboard":
             return 0, self._clear_clipboard()
+        if event.action == "print":
+            # Containment for printing is cancelling the spooled job, already
+            # done by _resolve_print_jobs. There is no file on disk to move.
+            return 0, 0
         count = 0
         for path in event.paths:
             if self.store.quarantine(path, reason=reason) is not None:
@@ -309,6 +335,50 @@ class Enforcer:
                 event.file_name or event.action,
             )
         return count, 0
+
+    def _resolve_print_jobs(self, event: Event, response: str,
+                            result: EnforcementResult) -> str | None:
+        """Cancel or release the spooled jobs behind a print event.
+
+        Returns "cancelled" if at least one job was killed, "released" if jobs
+        were let through, or None if this event carries no spooler handles
+        (which is the case for every non-print event, and for print events
+        captured through the legacy drop folder).
+        """
+        jobs = (event.meta or {}).get("jobs") or []
+        if not jobs:
+            return None
+
+        from src import printing  # imported lazily: no spooler cost in tests
+
+        if response == "block" and self.enforcement_enabled:
+            cancelled = 0
+            for job in jobs:
+                if printing.cancel_job(job.get("printer"), job.get("job_id")):
+                    cancelled += 1
+                    logger.warning(
+                        "BLOCKED print job %s on %s: cancelled at the spooler",
+                        job.get("job_id"), job.get("printer"),
+                    )
+                elif job.get("held"):
+                    # Could not cancel it, so do not leave it paused forever.
+                    printing.release_job(job.get("printer"), job.get("job_id"))
+            result.print_jobs_cancelled += cancelled
+            if cancelled:
+                return "cancelled"
+            logger.error(
+                "BLOCK decision for print job(s) %s but the spooler refused to "
+                "cancel; the document may still print",
+                [j.get("job_id") for j in jobs],
+            )
+            return None
+
+        released = 0
+        for job in jobs:
+            if job.get("held") and printing.release_job(job.get("printer"), job.get("job_id")):
+                released += 1
+        result.print_jobs_released += released
+        return "released" if released else None
 
     @staticmethod
     def _clear_clipboard() -> int:

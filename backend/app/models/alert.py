@@ -23,6 +23,13 @@ class Incident(Base, IntPKMixin, TimestampMixin):
     )
     opened_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     assigned_to: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    # Who the incident is *about*. Auto-opened incidents group by this, which is
+    # what lets the title carry the person's actual name: grouping used to key
+    # off the title string itself, so the title had to stay machine-stable and
+    # ended up reading "Data-loss risk for user #2".
+    subject_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id"), nullable=True, index=True
+    )
     closed_at: Mapped[dt.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )

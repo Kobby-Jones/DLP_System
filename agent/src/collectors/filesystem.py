@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from src.collectors import _scan
 from src.collectors.base import Collector
 from src.event import Event
 
@@ -20,9 +21,11 @@ from src.event import Event
 class FilesystemCollector(Collector):
     name = "filesystem"
 
-    def __init__(self, folders: list[str], cloud_folders: list[str] | None = None):
+    def __init__(self, folders: list[str], cloud_folders: list[str] | None = None,
+                 hash_max_bytes: int = _scan.DEFAULT_HASH_MAX_BYTES):
         self.folders = [Path(f) for f in folders]
         self.cloud_folders = [Path(f) for f in (cloud_folders or [])]
+        self.hash_max_bytes = hash_max_bytes
         self.available = bool(self.folders or self.cloud_folders)
         self._snapshot: dict[str, tuple[float, int]] = {}
         # Prime the snapshot so pre-existing files don't flood on first poll.
@@ -61,10 +64,12 @@ class FilesystemCollector(Collector):
                     action, channel = "file_copy", "local"
                 events.append(Event(action=action, channel=channel,
                                     total_size_bytes=size, file_name=os.path.basename(path),
+                                    files=[_scan.file_meta(path, size, self.hash_max_bytes)],
                                     paths=[path]))
             elif prev != (mtime, size):
                 events.append(Event(action="file_access", channel="local",
                                     total_size_bytes=size, file_name=os.path.basename(path),
+                                    files=[_scan.file_meta(path, size, self.hash_max_bytes)],
                                     paths=[path]))
         self._snapshot = current
         return events

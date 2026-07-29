@@ -9,21 +9,48 @@ collectors and degrade gracefully when absent.
 | Collector | Signal | Implementation |
 |---|---|---|
 | Filesystem | file access, file copy, cloud upload | Polls monitored folders (stdlib). Writes into a configured cloud-sync folder are treated as cloud uploads. |
-| USB | usb_insert | Diffs removable mounts (needs `psutil`). |
+| USB | usb_insert, file copy/access on the `usb` channel | Detects removable mounts **and watches what is written to them**, so files copied onto a stick are reported with their real paths. Mount discovery: `psutil` → Win32 `GetDriveTypeW` → POSIX automount roots → pinned `usb_extra_mounts`. Works without `psutil`. |
 | Clipboard | clipboard | Detects clipboard changes; reports size only, never content (needs `pyperclip`). |
-| Print | print | Watches an optional print drop-folder (OS-limited — see below). |
+| Print (spooler) | print | Reads the OS print spooler directly — `winspool.drv` via ctypes on Windows, CUPS CLI on POSIX. No driver, no `pywin32`. |
+| Print (drop folder) | print | Legacy fallback: watches an optional print drop-folder. Superseded by the spooler collector. |
 | Email | email_attachment | Watches an optional email drop-folder (OS-limited — see below). |
 
+### Why USB needs content monitoring, not just insertion
+Detecting that a drive appeared says nothing about the payroll workbook dragged onto it thirty
+seconds later. Because the filesystem collector only walks `monitored_folders`, and a USB mount
+point isn't knowable until the drive is plugged in, copies to removable media used to be invisible —
+which meant policies matching `destination: usb` could never fire. The USB collector now watches
+each mounted volume itself, and every event carries `paths`, so a BLOCK decision quarantines the
+copy **off** the stick exactly as it does for a local folder.
+
+Known limitation: a self-powered external USB hard disk often reports itself to Windows as
+`DRIVE_FIXED`, indistinguishable from an internal disk without querying the SetupAPI device tree.
+Pin such a drive with `usb_extra_mounts = E:\` in `agent.ini`.
+
+### Printing is the one channel the agent can genuinely veto
+A print job sits in the spooler queue between "user pressed Print" and "paper comes out". With
+`print_hold_enabled` on (the default), the collector pauses each job as it enters the queue and the
+enforcement layer either cancels it outright on BLOCK or releases it for anything else. That is
+prevention, not after-the-fact containment — at the cost of up to one `poll_interval` of latency on
+every print. Set `print_hold_enabled = false` to remove the delay; jobs are then still monitored and
+alerted on, but a BLOCK may arrive after the page has printed.
+
+Fail-open by design: a held job is released automatically after `print_max_hold_seconds` (default
+60) and on agent shutdown, so an unreachable server can never leave someone unable to print.
+
 ### OS limitations (honest note)
-Generic, cross-platform interception of **print jobs** and **email attachments** isn't possible
-without OS-specific hooks (Windows print-spooler APIs, Outlook/MAPI add-ins, mail-client plugins).
-As the proposal permits, the agent implements the closest realistic alternative: configurable
-"drop folders" fed by a print-to-folder driver or a mail-client save-attachments rule. USB and
-clipboard need optional libraries; without them those collectors disable themselves and the agent
+Generic, cross-platform interception of **email attachments** isn't possible without client-specific
+hooks (Outlook/MAPI add-ins, mail-client plugins). As the proposal permits, the agent implements the
+closest realistic alternative: a configurable "drop folder" fed by a mail-client save-attachments
+rule. Printing no longer needs this workaround — the spooler collector above is the real thing.
+Clipboard monitoring needs `pyperclip`; without it that collector disables itself and the agent
 keeps running.
 
 Privacy: the agent never ships document contents. It sends event metadata (action, channel, sizes,
-filename, timing) and a filename-based sensitivity estimate.
+filename, timing), a SHA-256 content hash per file, and a filename-based sensitivity estimate.
+Absolute paths stay on the workstation — they are kept locally only so enforcement knows what to
+quarantine. The hashes let the server maintain a de-duplicated inventory of files it has seen, which
+is what the dashboard's "Files scanned" figure counts.
 
 ## Configure & run
 
@@ -36,8 +63,14 @@ export DLP_ENROLLMENT_SECRET="change_me"          # must match backend AGENT_ENR
 export DLP_USER_EMAIL="admin@dlpsystem.com"        # the account this device belongs to
 export DLP_MONITORED_FOLDERS="/home/user/Documents:/home/user/Downloads"
 export DLP_CLOUD_FOLDERS="/home/user/OneDrive"      # optional
-export DLP_PRINT_FOLDER="/home/user/.dlp/print"     # optional
 export DLP_EMAIL_FOLDER="/home/user/.dlp/email"     # optional
+export DLP_PRINT_FOLDER="/home/user/.dlp/print"     # optional, legacy fallback
+
+# USB + printing (all optional; these are the defaults)
+export DLP_USB_SCAN_ENABLED="true"                  # watch files written to removable drives
+export DLP_USB_EXTRA_MOUNTS="E:\\"                   # drives the OS misreports as fixed
+export DLP_PRINT_SPOOLER_ENABLED="true"             # read the OS print spooler
+export DLP_PRINT_HOLD_ENABLED="true"                # pause jobs until the decision arrives
 
 python -m src.main
 ```

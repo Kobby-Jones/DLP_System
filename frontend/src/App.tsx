@@ -10,6 +10,7 @@ import { UsersPage } from "@/routes/UsersPage";
 import { RolesPage } from "@/routes/RolesPage";
 import { AlertsPage } from "@/routes/AlertsPage";
 import { IncidentsPage } from "@/routes/IncidentsPage";
+import { DevicesPage } from "@/routes/DevicesPage";
 import { PoliciesPage } from "@/routes/PoliciesPage";
 import { AuditLogsPage } from "@/routes/AuditLogsPage";
 import { ReportsPage } from "@/routes/ReportsPage";
@@ -42,6 +43,7 @@ export default function App() {
                 <Route path="/roles" element={<RolesPage />} />
                 <Route path="/alerts" element={<AlertsPage />} />
                 <Route path="/incidents" element={<IncidentsPage />} />
+                <Route path="/devices" element={<DevicesPage />} />
                 <Route path="/policies" element={<PoliciesPage />} />
                 <Route path="/authorizations" element={<AuthorizationsPage />} />
                 <Route path="/access-windows" element={<AccessWindowsPage />} />

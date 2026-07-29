@@ -22,6 +22,17 @@ class AlertRead(BaseModel):
     created_at: dt.datetime
     updated_at: dt.datetime
 
+    # Resolved names, so no screen has to render a bare foreign key.
+    incident_title: str | None = None
+    user_id: int | None = None
+    user_name: str | None = None
+    device_id: int | None = None
+    device_hostname: str | None = None
+    assigned_to_name: str | None = None
+    # The activity that triggered the alert, for context in the list view.
+    action: str | None = None
+    channel: str | None = None
+
 
 class AlertUpdate(BaseModel):
     status: AlertStatus | None = None
@@ -38,8 +49,15 @@ class IncidentRead(BaseModel):
     status: str
     opened_by: int | None
     assigned_to: int | None
+    subject_user_id: int | None = None
     created_at: dt.datetime
     closed_at: dt.datetime | None
+
+    # Resolved names + rollup, so the list is readable without drilling in.
+    subject_user_name: str | None = None
+    opened_by_name: str | None = None
+    assigned_to_name: str | None = None
+    alert_count: int = 0
 
 
 class IncidentWithAlerts(IncidentRead):

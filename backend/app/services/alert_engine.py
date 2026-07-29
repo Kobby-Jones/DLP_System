@@ -33,20 +33,37 @@ def severity_for(response: ResponseAction) -> AlertSeverity | None:
     return _SEVERITY.get(response)
 
 
+def _subject_name(db: Session, user_id: int) -> str:
+    """The offending user's name, for the incident title people actually read."""
+    from app.models.user import User
+
+    user = db.get(User, user_id)
+    if user is None:
+        return f"User #{user_id}"
+    return user.full_name or user.email or f"User #{user_id}"
+
+
 def _find_or_create_incident(db: Session, user_id: int, severity: AlertSeverity) -> Incident:
-    title = f"Data-loss risk for user #{user_id}"
+    """Find the open incident for this user, or open one.
+
+    Grouping keys off `subject_user_id`, not the title. Matching on the title
+    string is what forced titles to be machine-stable ("Data-loss risk for user
+    #2") and made every incident reference in the UI unreadable; with a real
+    column to group on, the title is free to name the person.
+    """
     incident = db.scalar(
         select(Incident).where(
-            Incident.title == title,
+            Incident.subject_user_id == user_id,
             Incident.status.in_([IncidentStatus.OPEN, IncidentStatus.INVESTIGATING]),
         )
     )
     if incident is None:
         incident = Incident(
-            title=title,
+            title=f"Data-loss risk: {_subject_name(db, user_id)}",
             description="Automatically opened from high-severity DLP alerts.",
             severity=severity,
             status=IncidentStatus.OPEN,
+            subject_user_id=user_id,
         )
         db.add(incident)
         db.flush()

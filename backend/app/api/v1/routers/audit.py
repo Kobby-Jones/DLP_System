@@ -14,15 +14,46 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import require_roles
+from app.api.filters import DateRange, date_range
 from app.db.session import get_db
 from app.models.audit import AuditLog
 from app.models.enums import RoleName
 from app.schemas.audit import AuditLogRead
 from app.schemas.common import Page
+from app.services import labels
 
 router = APIRouter(prefix="/audit-logs", tags=["audit"])
 
 _READERS = (RoleName.ADMIN, RoleName.AUDITOR, RoleName.SUPERVISOR)
+
+
+# Non-human actors have no user row; name them by what they are.
+_ACTOR_FALLBACK = {"agent": "DLP Agent", "system": "System"}
+
+
+def _enrich(db: Session, rows: list[AuditLog]) -> list[AuditLogRead]:
+    """Resolve actor and entity into names, batched across the page.
+
+    Both columns used to reach the UI as raw ids, so the Entity column rendered
+    "device #1" and "user #2". Resolving here rather than in the client keeps
+    every consumer (web UI, CSV export, future clients) consistent.
+    """
+    if not rows:
+        return []
+    names = labels.user_names(db, [r.actor_user_id for r in rows])
+    entity_names = labels.entity_labels(
+        db, [(r.entity_type, r.entity_id) for r in rows]
+    )
+
+    out: list[AuditLogRead] = []
+    for row in rows:
+        read = AuditLogRead.model_validate(row)
+        actor_type = row.actor_type.value if hasattr(row.actor_type, "value") else row.actor_type
+        read.actor_name = names.get(row.actor_user_id) if row.actor_user_id else None
+        read.actor_label = read.actor_name or _ACTOR_FALLBACK.get(actor_type, "System")
+        read.entity_label = entity_names.get((row.entity_type, row.entity_id))
+        out.append(read)
+    return out
 
 
 @router.get("", response_model=Page[AuditLogRead])
@@ -32,8 +63,7 @@ def list_audit_logs(
     action: str | None = Query(None, description="Exact action, e.g. auth.login"),
     entity_type: str | None = Query(None),
     actor_user_id: int | None = Query(None),
-    since: dt.datetime | None = Query(None, description="Only entries at/after this time"),
-    until: dt.datetime | None = Query(None, description="Only entries before this time"),
+    range_: DateRange = Depends(date_range),
     db: Session = Depends(get_db),
     _=Depends(require_roles(*_READERS)),
 ) -> Page[AuditLogRead]:
@@ -44,15 +74,12 @@ def list_audit_logs(
         stmt = stmt.where(AuditLog.entity_type == entity_type)
     if actor_user_id is not None:
         stmt = stmt.where(AuditLog.actor_user_id == actor_user_id)
-    if since:
-        stmt = stmt.where(AuditLog.created_at >= since)
-    if until:
-        stmt = stmt.where(AuditLog.created_at < until)
+    stmt = range_.apply(stmt, AuditLog.created_at)
 
     total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     rows = db.scalars(stmt.order_by(AuditLog.id.desc()).limit(limit).offset(offset)).all()
     return Page[AuditLogRead](
-        items=[AuditLogRead.model_validate(r) for r in rows], total=total, limit=limit, offset=offset
+        items=_enrich(db, list(rows)), total=total, limit=limit, offset=offset
     )
 
 
@@ -61,8 +88,8 @@ def get_audit_log(
     log_id: int,
     db: Session = Depends(get_db),
     _=Depends(require_roles(*_READERS)),
-) -> AuditLog:
+) -> AuditLogRead:
     entry = db.get(AuditLog, log_id)
     if entry is None:
         raise HTTPException(status_code=404, detail="Audit log entry not found")
-    return entry
+    return _enrich(db, [entry])[0]

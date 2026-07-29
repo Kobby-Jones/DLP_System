@@ -1,7 +1,7 @@
 """Aggregate v1 API router."""
 from fastapi import APIRouter
 
-from app.api.v1.routers import (access_windows, agent, alerts, audit, auth, authorizations, decisions, files, health, incidents, models, policies, predict, reports, roles, settings, users)
+from app.api.v1.routers import (access_windows, agent, alerts, audit, auth, authorizations, decisions, devices, files, health, incidents, models, policies, predict, reports, roles, settings, users)
 
 api_router = APIRouter()
 api_router.include_router(health.router)
@@ -12,6 +12,7 @@ api_router.include_router(predict.router)
 api_router.include_router(files.router)
 api_router.include_router(models.router)
 api_router.include_router(agent.router)
+api_router.include_router(devices.router)
 api_router.include_router(policies.router)
 api_router.include_router(decisions.router)
 api_router.include_router(alerts.router)

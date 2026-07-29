@@ -35,6 +35,7 @@ import { getStats, getLiveEvents, getSummary } from "@/api/reports";
 import { listAlerts, updateAlert, listIncidents } from "@/api/alerts";
 import { listPolicies } from "@/api/policies";
 import { listAuditLogs } from "@/api/audit";
+import type { DateFilterValue, Granularity } from "@/lib/types";
 
 export function useStats() {
   return useQuery({ queryKey: ["stats"], queryFn: getStats });
@@ -42,11 +43,17 @@ export function useStats() {
 export function useLiveEvents(limit = 15) {
   return useQuery({ queryKey: ["live-events", limit], queryFn: () => getLiveEvents(limit), refetchInterval: 10000 });
 }
-export function useSummary(days = 7) {
-  return useQuery({ queryKey: ["summary", days], queryFn: () => getSummary(days) });
+export function useSummary(range: DateFilterValue, granularity: Granularity = "day") {
+  return useQuery({
+    queryKey: ["summary", range, granularity],
+    queryFn: () => getSummary(range, granularity),
+  });
 }
-export function useAlerts(status?: string) {
-  return useQuery({ queryKey: ["alerts", status], queryFn: () => listAlerts(status) });
+export function useAlerts(status?: string, range: DateFilterValue = { period: "all" }, severity?: string) {
+  return useQuery({
+    queryKey: ["alerts", status, range, severity],
+    queryFn: () => listAlerts(status, range, severity),
+  });
 }
 export function useUpdateAlert() {
   const qc = useQueryClient();
@@ -58,14 +65,24 @@ export function useUpdateAlert() {
     },
   });
 }
-export function useIncidents() {
-  return useQuery({ queryKey: ["incidents"], queryFn: listIncidents });
+export function useIncidents(range: DateFilterValue = { period: "all" }, status?: string) {
+  return useQuery({
+    queryKey: ["incidents", range, status],
+    queryFn: () => listIncidents(range, status),
+  });
 }
 export function usePolicies() {
   return useQuery({ queryKey: ["policies"], queryFn: listPolicies });
 }
-export function useAuditLogs(action?: string) {
-  return useQuery({ queryKey: ["audit", action], queryFn: () => listAuditLogs(action) });
+export function useAuditLogs(
+  action?: string,
+  range: DateFilterValue = { period: "all" },
+  entityType?: string,
+) {
+  return useQuery({
+    queryKey: ["audit", action, range, entityType],
+    queryFn: () => listAuditLogs(action, range, entityType),
+  });
 }
 
 // ---- Phase 17: model performance + settings ----
@@ -195,5 +212,34 @@ export function useReactivateUser() {
   return useMutation({
     mutationFn: (id: number) => reactivateUser(id),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["users"] }),
+  });
+}
+
+
+// ---- Phase 20: devices ----
+import { listDevices, updateDevice } from "@/api/devices";
+
+export function useDevices(
+  range: DateFilterValue = { period: "all" },
+  status?: string,
+  search?: string,
+) {
+  return useQuery({
+    queryKey: ["devices", range, status, search],
+    queryFn: () => listDevices(range, status, search),
+    // Keeps the online/offline column honest without a manual refresh.
+    refetchInterval: 30_000,
+  });
+}
+
+export function useUpdateDevice() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, body }: { id: number; body: { status?: string; assigned_user_id?: number | null } }) =>
+      updateDevice(id, body),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["devices"] });
+      qc.invalidateQueries({ queryKey: ["stats"] });
+    },
   });
 }

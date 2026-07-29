@@ -16,12 +16,21 @@ class Event:
     file_name: str | None = None
     file_hash: str | None = None
     occurred_at: str = field(default_factory=lambda: dt.datetime.now(dt.timezone.utc).isoformat())
+    # Metadata for each file behind this event: {"name", "hash", "size"}.
+    # Shipped to the backend so the server can maintain a file inventory - this
+    # is what the dashboard's "Files scanned" tile counts. Metadata only: never
+    # contents, and never absolute paths.
+    files: list[dict] = field(default_factory=list)
     # Local-only: absolute paths of the files behind this event, kept so the
     # enforcement layer can quarantine them if the backend decides BLOCK.
     # Never shipped to the backend (the agent deliberately avoids sending paths).
     paths: list[str] = field(default_factory=list)
+    # Local-only: handles for operations that can still be vetoed after the
+    # event has been reported. Currently {"jobs": [{"printer", "job_id",
+    # "held"}]} for spooled print jobs, which enforcement cancels or releases.
+    meta: dict = field(default_factory=dict)
 
-    _LOCAL_ONLY = ("paths",)
+    _LOCAL_ONLY = ("paths", "meta")
 
     def to_payload(self) -> dict:
         return {
